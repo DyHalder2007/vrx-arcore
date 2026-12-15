@@ -508,14 +508,14 @@ export class Jarvis {
         body: JSON.stringify({ text, state: this.snapshot() }),
       });
       const j = await r.json();
-      if (!r.ok) throw new Error(j.error || r.status);
+      if (!r.ok) { const e = new Error(j.error || r.status); e.say = j.say; throw e; }
       if (this.state !== 'thinking') return; // dismissed meanwhile
       const hasScan = (j.actions || []).some((a) => a && a.do === 'scan');
       this.run(j.actions || []);
       if (!hasScan) this.speak(j.say || 'Done.');
       else if (j.say) this.reply = j.say;
     } catch (err) {
-      if (this.state === 'thinking') this.speak('I can\'t reach my systems on the PC right now, sir. Is the NeoView server running?');
+      if (this.state === 'thinking') this.speak(err.say || 'I can\'t reach my systems on the PC right now, sir. Is the NeoView server running?');
     }
   }
 

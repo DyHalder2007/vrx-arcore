@@ -750,7 +750,13 @@ async function handleJarvis(req, res, url) {
     return json(404, { error: 'unknown' });
   } catch (err) {
     console.warn('  [jarvis]', err.message || err);
-    return json(500, { error: String(err.message || err) });
+    // say what to do about it, in plain words (JARVIS speaks this)
+    let say = null;
+    if (err.code === 'ENOENT') say = 'I need an Anthropic API key, sir. Put it in the .env file on the PC, then restart NeoView.';
+    else if (err.status === 401 || err.status === 403) say = 'My API key was rejected, sir. Check the key in the .env file on the PC, then restart NeoView.';
+    else if (err.status === 429) say = 'I\'m being rate limited, sir. Give me a moment and try again.';
+    else if (err.status === 400 && /credit|billing|balance/i.test(String(err.message))) say = 'The API account is out of credit, sir. Add credit in the Anthropic console.';
+    return json(500, { error: String(err.message || err), say });
   }
 }
 
