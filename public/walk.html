@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#05070d">
+<link rel="icon" href="icon-192.png" type="image/png">
+<title>NeoView Walk</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #05070d; color: #e8f3ff; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-user-select: none; user-select: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #start { position: fixed; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding: 20px; z-index: 2;
+    background: radial-gradient(900px 500px at 15% -10%, rgba(233, 196, 106, 0.16), transparent 60%),
+                radial-gradient(800px 500px at 110% 110%, rgba(120, 160, 255, 0.16), transparent 60%), #05070d; overflow-y: auto; }
+  .card { margin: auto; width: 100%; max-width: 430px; padding: 24px 22px 18px; border-radius: 20px; text-align: center;
+    background: rgba(18, 20, 28, 0.8); border: 1px solid rgba(233, 196, 106, 0.25); box-shadow: 0 20px 60px rgba(0,0,0,0.45); }
+  h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: 0.04em; }
+  p { margin: 6px 0; color: #a9b4c4; font-size: 14px; line-height: 1.4; }
+  .mode { margin: 12px 0 4px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.05); font-size: 13px; color: #d9e2ee; }
+  .mode b { color: #f3d77a; }
+  button { font: inherit; }
+  #go { margin-top: 14px; width: 100%; padding: 15px; border: 0; border-radius: 14px; font-size: 17px; font-weight: 700; letter-spacing: 0.06em;
+    color: #1b1409; background: linear-gradient(180deg, #f6dd8c, #d8b04f); cursor: pointer; }
+  #go:disabled { opacity: 0.55; }
+  .row { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+  .chip { padding: 7px 12px; border-radius: 999px; border: 1px solid rgba(233,196,106,0.35); background: transparent; color: #e8f3ff; font-size: 13px; cursor: pointer; }
+  .chip.on { background: #8f1218; border-color: #e9c46a; }
+  #bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,0.08); margin-top: 12px; overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; background: #e9c46a; transition: width 0.2s; }
+  #status { min-height: 18px; font-size: 12px; color: #8ea3bd; }
+  a { color: #9fc6ff; font-size: 13px; }
+  .credit { margin-top: 10px; font-size: 11px; color: #6c7686; }
+  #exit { position: fixed; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 3; display: none;
+    padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.45); color: #fff; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="start">
+  <div class="card">
+    <h1>WALK</h1>
+    <p>Real places you can walk through. Pick one, put the phone in the VR box and take real steps.</p>
+    <div class="row" id="worldRow"></div>
+    <div class="mode" id="modeInfo">Checking what this phone can do…</div>
+    <div class="row" id="boostRow">
+      <span style="font-size:12px;color:#8ea3bd;align-self:center">Each real step moves you</span>
+      <button class="chip" data-boost="1">1×</button>
+      <button class="chip" data-boost="2">2×</button>
+      <button class="chip" data-boost="3">3×</button>
+    </div>
+    <button id="go" type="button" disabled>LOADING…</button>
+    <button id="simple" type="button" class="chip" style="display:none;margin-top:10px;width:100%">Use simple mode instead (look + step, no tracking)</button>
+    <div id="bar"><i></i></div>
+    <div id="status"></div>
+    <p><a href="./">← Back to NeoView</a></p>
+    <div class="credit">Courtyard: Sponza by Frank Meinl, Crytek (CC BY 3.0), Khronos glTF sample assets. Nature: scanned models, ground textures and 360° skies from Poly Haven (CC0).</div>
+  </div>
+</div>
+<button id="exit" type="button">Exit</button>
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.js" } }
+</script>
+<script type="module" src="./js/walk.js"></script>
+</body>
+</html>

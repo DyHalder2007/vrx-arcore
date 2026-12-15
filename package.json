@@ -1,0 +1,12 @@
+{
+  "name": "neoview-vr",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Split-screen passthrough VR for phone VR boxes, with futuristic 3D products",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0"
+  }
+}

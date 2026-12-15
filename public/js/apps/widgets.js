@@ -1,0 +1,116 @@
+// Widgets: a big clock, a world clock and a system panel, floating around you.
+import { makeWindow, placeInFront, Presence, font } from '../ui.js';
+
+const CITIES = [
+  ['Mumbai', 'Asia/Kolkata'], ['Dubai', 'Asia/Dubai'], ['London', 'Europe/London'],
+  ['New York', 'America/New_York'], ['Tokyo', 'Asia/Tokyo'],
+];
+
+export function createWidgets(ctx) {
+  const widgets = [];
+
+  function widget(w, h, yaw, y, draw) {
+    const win = makeWindow(ctx, { w, h, draw, onClose: () => { p.hide(); } });
+    ctx.world.add(win.group);
+    const p = new Presence(win.group);
+    const item = { win, p, yaw, y };
+    widgets.push(item);
+    return item;
+  }
+
+  // 1. Clock
+  widget(0.42, 0.25, 0.62, 0.05, (c, W, H, u) => {
+    const d = new Date();
+    c.textAlign = 'center';
+    c.fillStyle = '#fff';
+    c.textBaseline = 'middle';
+    c.font = font(200, 9 * u);
+    c.fillText(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), W / 2, H * 0.43);
+    c.font = font(600, 2.1 * u);
+    c.fillStyle = '#ffb347';
+    c.fillText(d.toLocaleDateString([], { weekday: 'long' }).toUpperCase(), W / 2, H * 0.14);
+    c.fillStyle = 'rgba(255,255,255,0.7)';
+    c.font = font(500, 2.1 * u);
+    c.fillText(d.toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' }), W / 2, H * 0.78);
+    // seconds bar
+    const sec = d.getSeconds() / 60;
+    c.fillStyle = 'rgba(255,255,255,0.12)';
+    c.fillRect(W * 0.15, H * 0.9, W * 0.7, 0.4 * u);
+    c.fillStyle = '#ffb347';
+    c.fillRect(W * 0.15, H * 0.9, W * 0.7 * sec, 0.4 * u);
+  });
+
+  // 2. World clock
+  widget(0.42, 0.34, -0.62, 0.05, (c, W, H, u) => {
+    c.fillStyle = '#fff';
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    c.font = font(700, 2.6 * u);
+    c.fillText('World Clock', 3.5 * u, 4.2 * u);
+    const now = new Date();
+    CITIES.forEach(([name, tz], i) => {
+      const y = 10 * u + i * 5.2 * u;
+      let time = '';
+      let day = '';
+      try {
+        time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: tz });
+        day = now.toLocaleDateString([], { weekday: 'short', timeZone: tz });
+      } catch (_) { time = '--:--'; }
+      c.textAlign = 'left';
+      c.fillStyle = '#fff';
+      c.font = font(600, 2.3 * u);
+      c.fillText(name, 3.5 * u, y);
+      c.fillStyle = 'rgba(255,255,255,0.5)';
+      c.font = font(500, 1.6 * u);
+      c.fillText(day, 3.5 * u + c.measureText(name).width * 0 + 17 * u, y);
+      c.textAlign = 'right';
+      c.fillStyle = '#5fd8ff';
+      c.font = font(600, 2.6 * u);
+      c.fillText(time, W - 3.5 * u, y);
+    });
+  });
+
+  // 3. System
+  widget(0.4, 0.2, 0, 0.42, (c, W, H, u) => {
+    const v = ctx.stats();
+    c.fillStyle = '#fff';
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+    c.font = font(700, 2.4 * u);
+    c.fillText('System', 3.5 * u, 3.8 * u);
+    const items = [['FPS', v.fps], ['Camera', v.camera], ['World', v.world]];
+    items.forEach(([k, val], i) => {
+      const y = 8.8 * u + i * 3.6 * u;
+      c.textAlign = 'left';
+      c.fillStyle = 'rgba(255,255,255,0.6)';
+      c.font = font(500, 1.9 * u);
+      c.fillText(k, 3.5 * u, y);
+      c.textAlign = 'right';
+      c.fillStyle = '#fff';
+      c.font = font(600, 1.9 * u);
+      c.fillText(String(val), W - 3.5 * u, y);
+    });
+  });
+
+  let lastSec = -1;
+  return {
+    get isOpen() { return widgets.some((w) => w.p.open); },
+    open() {
+      for (const w of widgets) {
+        placeInFront(ctx, w.win.group, 1.7, { yaw: w.yaw, y: w.y });
+        w.win.redraw();
+        w.p.show();
+      }
+    },
+    close() { for (const w of widgets) w.p.hide(); },
+    update(t, dt) {
+      const sec = Math.floor(Date.now() / 1000);
+      const tick = sec !== lastSec;
+      lastSec = sec;
+      for (const w of widgets) {
+        w.p.update(dt);
+        if (tick && w.win.group.visible) w.win.redraw();
+      }
+    },
+  };
+}

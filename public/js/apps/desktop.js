@@ -1,0 +1,242 @@
+// PC Screen: the computer's screen, streamed live into VR (YouTube, browser, anything).
+// Point at it (hand or head) to move the PC's mouse; pinch or tap to click; pinch-and-hold
+// to drag. The control bar has back/reload/scroll/media keys and quick links.
+import * as THREE from 'three';
+import { canvasPlane, drawGlass, font, makeWindow, iconButton, pillButton, placeInFront, Presence, damp } from '../ui.js';
+
+const SIZES = [
+  { name: 'Laptop', w: 1.3, d: 1.45 },
+  { name: 'Monitor', w: 2.1, d: 2.1 },
+  { name: 'Theater', w: 4.2, d: 3.6 },
+];
+const LINKS = [
+  { name: 'YouTube', url: 'https://www.youtube.com' },
+  { name: 'Netflix', url: 'https://www.netflix.com' },
+  { name: 'Google', url: 'https://www.google.com' },
+];
+
+export function createDesktop(ctx) {
+  const group = new THREE.Group();
+  ctx.world.add(group);
+  const presence = new Presence(group);
+  let sizeIdx = 1;
+  let open = false;
+  let aspect = 16 / 9;
+  let connected = false;
+  let allowed = false;
+  let deniedToastAt = 0;
+
+  // The screen itself.
+  const video = document.createElement('video');
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.autoplay = true;
+  video.muted = true;
+  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  document.body.appendChild(video);
+  const tex = new THREE.VideoTexture(video);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  const screenMat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true });
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), screenMat);
+  group.add(screen);
+
+  // Shown until the PC is sharing.
+  const placeholder = canvasPlane(1.2, 0.675, null, { ppm: 900 });
+  placeholder.position.z = 0.002;
+  group.add(placeholder);
+  function drawPlaceholder(msg) {
+    placeholder.userData.redraw((c, W, H, u) => {
+      drawGlass(c, W, H, 3 * u, { alpha: 0.88 });
+      c.textAlign = 'center';
+      c.fillStyle = '#fff';
+      c.font = font(700, 4.2 * u);
+      c.fillText('PC Screen', W / 2, H * 0.3);
+      c.font = font(500, 2.3 * u);
+      c.fillStyle = 'rgba(255,255,255,0.8)';
+      const lines = msg.split('\n');
+      lines.forEach((l, i) => c.fillText(l, W / 2, H * 0.48 + i * 3.6 * u));
+    });
+  }
+  const WAIT_MSG = 'On your PC, open  https://localhost:8443/desktop.html\nand click "Share screen" → Entire screen.\nSwitch on "Allow control from VR" to use the mouse.';
+  drawPlaceholder(WAIT_MSG);
+
+  function layout() {
+    const s = SIZES[sizeIdx];
+    const h = s.w / aspect;
+    screen.geometry.dispose();
+    screen.geometry = new THREE.PlaneGeometry(s.w, h);
+    placeholder.scale.setScalar(Math.min(1.4, s.w / 1.2));
+    bar.group.position.set(0, -h / 2 - 0.16 * (s.w / 2.1) - 0.05, 0.05);
+    bar.group.scale.setScalar(Math.max(1, s.w / 2.1));
+  }
+
+  // --- PC control ---
+  const uvOf = (hit) => (hit && hit.uv ? { x: hit.uv.x, y: 1 - hit.uv.y } : null);
+  function input(msg) {
+    if (!connected) return;
+    fetch('/pc/input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(msg) })
+      .then((r) => {
+        if (r.status === 403 && performance.now() - deniedToastAt > 6000) {
+          deniedToastAt = performance.now();
+          allowed = false;
+          ctx.toast('Switch on "Allow control from VR" on the PC page', 3000);
+        } else if (r.ok) allowed = true;
+      }).catch(() => {});
+  }
+  ctx.gaze.add(screen, {
+    dwell: false,
+    onSelect: () => { const p = uvOf(ctx.gaze.hit); if (p) input({ type: 'click', ...p }); },
+    onPress: (hit) => { const p = uvOf(hit); if (p) input({ type: 'down', ...p }); },
+    onRelease: (hit) => { const p = uvOf(hit) || {}; input({ type: 'up', ...p }); },
+    enabled: () => connected,
+    hitOnly: true,
+  });
+
+  // --- control bar ---
+  const bar = makeWindow(ctx, { w: 1.02, h: 0.13, onClose: () => api.close() });
+  group.add(bar.group);
+  const key = (k) => () => input({ type: 'key', key: k });
+  const btns = [
+    { i: 'back', a: key('back') }, { i: 'reload', a: key('f5') },
+    { i: 'up', a: () => input({ type: 'scroll', delta: 480 }) }, { i: 'down', a: () => input({ type: 'scroll', delta: -480 }) },
+    { i: 'playpause', a: key('play-pause') }, { i: 'voldown', a: key('vol-down') }, { i: 'volup', a: key('vol-up') }, { i: 'fullscreen', a: key('f') },
+  ];
+  btns.forEach((b, i) => {
+    const btn = iconButton(ctx, { size: 0.062, icon: b.i, onSelect: b.a });
+    btn.position.set(-0.45 + i * 0.07, 0, 0);
+    bar.content.add(btn);
+  });
+  LINKS.forEach((l, i) => {
+    const b = pillButton(ctx, { w: 0.115, h: 0.056, label: l.name, onSelect: () => api.openUrl(l.url) });
+    b.position.set(0.155 + i * 0.123, 0, 0);
+    bar.content.add(b);
+  });
+  const sizeBtn = pillButton(ctx, {
+    w: 0.1, h: 0.056, label: () => SIZES[sizeIdx].name,
+    onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; layout(); place(); sizeBtn.userData.redraw(); },
+  });
+  sizeBtn.position.set(0.45, 0, 0);
+  bar.content.add(sizeBtn);
+
+  // --- WebRTC (receiving side) ---
+  let pc = null;
+  let pending = [];
+  let remoteSet = false;
+  const cast = ctx.cast;
+  function request() {
+    if (cast.desktopId) cast.send(cast.desktopId, { type: 'screen-request' });
+  }
+  function closePc() {
+    if (pc) { try { pc.close(); } catch (_) { /* closed */ } }
+    pc = null;
+    connected = false;
+    screenMat.opacity = 0;
+  }
+  cast.on(async (m) => {
+    if (m.type === 'desktop-join' && open) request();
+    else if (m.type === 'screen-status' && !m.sharing) { closePc(); drawPlaceholder(WAIT_MSG); }
+    else if (m.type === 'peer-leave' && m.role === 'desktop') { closePc(); drawPlaceholder(WAIT_MSG); }
+    else if (m.type === 'screen-offer') {
+      closePc();
+      remoteSet = false;
+      pending = [];
+      const from = m.from;
+      pc = new RTCPeerConnection({ iceServers: [] });
+      pc.ontrack = (e) => {
+        if (video.srcObject !== e.streams[0]) video.srcObject = e.streams[0];
+        video.play().catch(() => {});
+      };
+      pc.onicecandidate = (e) => { if (e.candidate) cast.send(from, { type: 'screen-ice', candidate: e.candidate.toJSON() }); };
+      pc.onconnectionstatechange = () => {
+        if (pc && pc.connectionState === 'connected') { connected = true; ctx.toast('🖥️ PC screen connected', 1800); }
+        if (pc && ['failed', 'closed'].includes(pc.connectionState)) { closePc(); drawPlaceholder(WAIT_MSG); }
+      };
+      await pc.setRemoteDescription(m.sdp);
+      remoteSet = true;
+      for (const c of pending) await pc.addIceCandidate(c).catch(() => {});
+      pending = [];
+      const ans = await pc.createAnswer();
+      await pc.setLocalDescription(ans);
+      cast.send(from, { type: 'screen-answer', sdp: pc.localDescription.toJSON() });
+      if (m.surface && m.surface !== 'monitor') ctx.toast('Tip: share "Entire screen" so clicks land correctly', 3500);
+    } else if (m.type === 'screen-ice' && pc) {
+      if (remoteSet) await pc.addIceCandidate(m.candidate).catch(() => {});
+      else pending.push(m.candidate);
+    }
+  });
+  video.addEventListener('loadedmetadata', () => {
+    if (video.videoWidth && video.videoHeight) { aspect = video.videoWidth / video.videoHeight; layout(); }
+  });
+  video.addEventListener('resize', () => {
+    if (video.videoWidth && video.videoHeight) { aspect = video.videoWidth / video.videoHeight; layout(); }
+  });
+
+  function place() { placeInFront(ctx, group, SIZES[sizeIdx].d, { y: 0.05 }); }
+
+  // Pointer → PC mouse, ~15 times a second while you point at the screen.
+  let lastMove = 0;
+  let lastKey = '';
+  let lastPoll = 0;
+
+  const api = {
+    get isOpen() { return open; },
+    get connected() { return connected; },
+    open() {
+      if (!open) place();
+      open = true;
+      presence.show();
+      bar.redraw();
+      layout();
+      if (!connected) request();
+      fetch('/pc/state').then((r) => r.json()).then((j) => { allowed = !!j.allowed; }).catch(() => {});
+      ctx.sound.whoosh();
+    },
+    close() {
+      open = false;
+      presence.hide();
+      video.muted = true;
+      if (cast.desktopId) cast.send(cast.desktopId, { type: 'screen-close' });
+      closePc();
+      video.pause();
+      video.srcObject = null;
+      drawPlaceholder(WAIT_MSG);
+    },
+    openUrl(url) {
+      fetch('/pc/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) })
+        .then((r) => {
+          if (r.status === 403) ctx.toast('Switch on "Allow control from VR" on the PC page', 3000);
+          else if (/netflix|primevideo|hotstar|disney/.test(url)) ctx.toast('Opening on the PC · DRM sites show black when shared', 3500);
+          else ctx.toast(`Opening ${new URL(url).hostname.replace('www.', '')} on the PC`, 2000);
+        }).catch(() => {});
+      if (!open) api.open();
+    },
+    input,
+    unlockSound() { if (open && video.muted && video.srcObject) { video.muted = false; video.play().catch(() => {}); } },
+    update(t, dt) {
+      presence.update(dt);
+      const has = connected && video.readyState >= 2;
+      screenMat.opacity = damp(screenMat.opacity, has ? 1 : 0, 6, dt);
+      screen.visible = screenMat.opacity > 0.01 && group.visible;
+      placeholder.visible = !has;
+      if (open && connected && performance.now() - lastPoll > 3000) {
+        lastPoll = performance.now();
+        fetch('/pc/state').then((r) => r.json()).then((j) => { allowed = !!j.allowed; }).catch(() => {});
+      }
+      if (!open || !connected || !allowed) return;
+      // The mouse follows whichever pointer (head or either hand) is on the screen; the one that
+      // pressed wins while a button is held.
+      const ptr = ctx.gaze.pointers.find((q) => q.active && q.pressed === screen) || ctx.gaze.pointerOn(screen);
+      if (ptr) {
+        const now = performance.now();
+        const p = uvOf(ptr.hit);
+        if (p && now - lastMove > 66) {
+          const k = `${p.x.toFixed(3)},${p.y.toFixed(3)}`;
+          if (k !== lastKey) { lastKey = k; lastMove = now; input({ type: 'move', ...p }); }
+        }
+      }
+    },
+  };
+  group.visible = false;
+  return api;
+}

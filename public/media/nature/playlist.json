@@ -1,0 +1,58 @@
+[
+  {
+    "id": "waterfall",
+    "name": "Whitewater Falls",
+    "file": "media/nature/waterfall.mp4",
+    "author": "Paul King (Nature In 4K)",
+    "license": "CC BY 3.0",
+    "source": "https://commons.wikimedia.org/wiki/File%3AWhitewater_Falls_-_Nantahala_National_Forest%2C_North_Carolina_--4K_Drone_--_DJI_Mavic_Pro_2._Footage.webm"
+  },
+  {
+    "id": "aurora",
+    "name": "Northern Lights",
+    "file": "media/nature/aurora.mp4",
+    "author": "Naztronomy",
+    "license": "CC BY 3.0",
+    "source": "https://commons.wikimedia.org/wiki/File%3ANorthern_Lights_in_Motion-_Timelapse_of_a_Severe_G4_Storm_in_4K.webm"
+  },
+  {
+    "id": "alps",
+    "name": "Swiss Alps · Piz Neir",
+    "file": "media/nature/alps.mp4",
+    "author": "Capricorn4049",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File%3APiz_Neir%2C_aerial_video_4k.webm"
+  },
+  {
+    "id": "iceland",
+    "name": "Brúarfoss, Iceland",
+    "file": "media/nature/iceland.mp4",
+    "author": "Polfux",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File%3ADrohnenflug_%C3%BCber_den_Br%C3%BAarfoss.webm"
+  },
+  {
+    "id": "seals",
+    "name": "Seals of Rauðisandur",
+    "file": "media/nature/seals.mp4",
+    "author": "Giles Laurent",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File%3A005_Seals_observed_in_their_natural_environment_at_Rau%C3%B0isandur_in_Iceland_with_a_drone_Video_by_Giles_Laurent.webm"
+  },
+  {
+    "id": "waves",
+    "name": "Kalaloch Beach waves",
+    "file": "media/nature/waves.mp4",
+    "author": "Joe Mabel",
+    "license": "CC BY-SA 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File%3AWaves_crashing_on_rocks_off_Beach_4%2C_Kalaloch_Beach%2C_Washington_01.webm"
+  },
+  {
+    "id": "sunset",
+    "name": "Sunset at Pantai Kukup",
+    "file": "media/nature/sunset.mp4",
+    "author": "Joaquim Baeta",
+    "license": "CC BY 4.0",
+    "source": "https://commons.wikimedia.org/wiki/File%3ASunset_in_Pantai_Kukup.webm"
+  }
+]

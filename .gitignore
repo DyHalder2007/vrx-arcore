@@ -1,0 +1,6 @@
+# HTTPS certificate + private key: the server generates these on each PC
+cert/
+node_modules/
+*.log
+# your settings and API key
+.env

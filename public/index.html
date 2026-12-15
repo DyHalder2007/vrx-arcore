@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#05070d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png" type="image/png">
+<title>NeoView VR</title>
+<style>
+  :root {
+    --bg: #05070d;
+    --panel: rgba(16, 22, 38, 0.72);
+    --line: rgba(120, 220, 255, 0.22);
+    --text: #e8f3ff;
+    --muted: #8ea3bd;
+    --accent: #2ee6ff;
+    --accent2: #b06bff;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* ---------- start screen ---------- */
+  #start {
+    position: fixed; inset: 0; overflow-y: auto;
+    display: flex; align-items: center; justify-content: center;
+    padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+             max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    background:
+      radial-gradient(900px 500px at 15% -10%, rgba(46, 230, 255, 0.16), transparent 60%),
+      radial-gradient(800px 500px at 110% 110%, rgba(176, 107, 255, 0.18), transparent 60%),
+      var(--bg);
+  }
+  #start::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; opacity: 0.35;
+    background-image:
+      linear-gradient(var(--line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 44px 44px;
+    -webkit-mask-image: radial-gradient(ellipse at center, #000 20%, transparent 75%);
+            mask-image: radial-gradient(ellipse at center, #000 20%, transparent 75%);
+  }
+  .card {
+    position: relative; width: 100%; max-width: 420px; padding: 28px 24px 22px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 22px;
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    text-align: center;
+  }
+  .logo {
+    width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 18px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(46,230,255,.25), rgba(176,107,255,.25));
+    border: 1px solid rgba(46, 230, 255, 0.4);
+    box-shadow: 0 0 30px rgba(46, 230, 255, 0.25);
+  }
+  h1 {
+    margin: 0; font-size: 30px; letter-spacing: 0.18em; font-weight: 800;
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { margin: 6px 0 22px; color: var(--muted); font-size: 14px; letter-spacing: 0.04em; }
+  #startBtn {
+    width: 100%; padding: 16px; border: 0; border-radius: 14px; cursor: pointer;
+    font-size: 17px; font-weight: 700; letter-spacing: 0.08em; color: #041018;
+    background: linear-gradient(90deg, var(--accent), #7fb4ff 55%, var(--accent2));
+    box-shadow: 0 8px 28px rgba(46, 230, 255, 0.35);
+    transition: transform .12s ease, opacity .2s ease;
+  }
+  #startBtn:active { transform: scale(0.97); }
+  #startBtn:disabled { opacity: 0.6; }
+  #status { min-height: 20px; margin: 12px 0 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+  #status.err { color: #ff7a8a; }
+  .steps {
+    list-style: none; padding: 0; margin: 18px 0 4px; text-align: left;
+    font-size: 13.5px; color: var(--muted); line-height: 1.5;
+  }
+  .steps li { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(255,255,255,0.05); }
+  .steps b { color: var(--text); font-weight: 600; }
+  .steps .n {
+    flex: none; width: 20px; height: 20px; border-radius: 50%; font-size: 11px; font-weight: 700;
+    display: grid; place-items: center; color: var(--accent);
+    border: 1px solid rgba(46, 230, 255, 0.45); margin-top: 1px;
+  }
+  details { margin-top: 10px; text-align: left; font-size: 13px; color: var(--muted); }
+  summary { cursor: pointer; padding: 8px 0; color: var(--text); list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: "⚙  "; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; margin: 10px 0; }
+  .row output { color: var(--accent); font-variant-numeric: tabular-nums; }
+  .row input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+  .hint { font-size: 12px; opacity: 0.8; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0 12px; }
+  .seg button {
+    padding: 9px 6px; border-radius: 10px; font-size: 13px; cursor: pointer;
+    color: var(--muted); background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1);
+  }
+  .seg button.on { color: #041018; font-weight: 700; background: var(--accent); border-color: var(--accent); }
+
+  /* in-VR settings */
+  #gear {
+    position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+    width: 40px; height: 40px; border-radius: 50%; font-size: 20px; line-height: 1;
+    color: var(--text); background: rgba(5, 10, 22, 0.55); border: 1px solid rgba(46, 230, 255, 0.35);
+  }
+  #vrSettings {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.35); touch-action: auto;
+  }
+  #vrSettings.on { display: flex; }
+  #vrSettings .sheet {
+    width: min(380px, 92vw); max-height: 92vh; overflow-y: auto; padding: 14px 18px;
+    background: rgba(10, 16, 30, 0.94); border: 1px solid var(--line); border-radius: 16px;
+    font-size: 13px; color: var(--muted);
+  }
+  #vrSettings .sheet .row { margin: 6px 0; }
+  #done {
+    width: 100%; margin-top: 8px; padding: 11px; border: 0; border-radius: 10px;
+    font-weight: 700; color: #041018; background: var(--accent);
+  }
+
+  /* ---------- VR view ---------- */
+  #vr { position: fixed; inset: 0; background: #000; display: none; touch-action: none; }
+  #vr.on { display: block; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud {
+    position: absolute; bottom: 12%; transform: translateX(-50%);
+    padding: 6px 12px; border-radius: 10px; width: max-content; text-align: center; line-height: 1.5; white-space: pre-line; pointer-events: none;
+    font-size: 11px; letter-spacing: 0.06em; color: var(--text);
+    background: rgba(5, 10, 22, 0.6); border: 1px solid rgba(46, 230, 255, 0.35);
+    transition: opacity .5s ease;
+  }
+  #rotate {
+    position: absolute; inset: 0; display: none; place-items: center; text-align: center;
+    padding: 30px; background: rgba(5, 7, 13, 0.92); color: var(--text); font-size: 16px; line-height: 1.5;
+  }
+  #rotate.on { display: grid; }
+  #rotate .ico { font-size: 54px; display: block; margin-bottom: 10px; animation: tilt 1.8s ease-in-out infinite; }
+  #rotate small { color: var(--muted); display: block; margin-top: 10px; font-size: 13px; }
+  @keyframes tilt { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+
+  /* Off-screen, still decoding: iOS stops updating frames if the video is display:none */
+  #cam { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+
+<section id="start">
+  <div class="card">
+    <div class="logo" aria-hidden="true">
+      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#2ee6ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 8.5C3 7.1 4.1 6 5.5 6h13C19.9 6 21 7.1 21 8.5v6c0 1.4-1.1 2.5-2.5 2.5h-3.2c-.8 0-1.5-.5-1.8-1.2l-.6-1.4a1 1 0 0 0-1.8 0l-.6 1.4c-.3.7-1 1.2-1.8 1.2H5.5C4.1 17 3 15.9 3 14.5v-6Z"/>
+        <circle cx="7.8" cy="11.3" r="1.6"/><circle cx="16.2" cy="11.3" r="1.6"/>
+      </svg>
+    </div>
+    <h1>NEOVIEW</h1>
+    <p class="sub">Spatial OS for your phone VR box</p>
+
+    <button id="startBtn" type="button">START VR</button>
+    <p id="status">Needs camera + motion access.</p>
+
+    <ul class="steps">
+      <li><span class="n">1</span><span>Tap <b>Start VR</b> and allow <b>Camera</b> and <b>Motion</b>.</span></li>
+      <li><span class="n">2</span><span>Turn the phone <b>sideways</b> (switch off Portrait Orientation Lock).</span></li>
+      <li><span class="n">3</span><span><b>Look at</b> a button and hold your gaze until the ring fills to select it. A tap on the screen (or the headset button) selects at once.</span></li>
+      <li><span class="n">4</span><span><b>Look down</b> for the dock: Home, immersion, recenter and exit. <b>Double-tap</b> recenters · <b>hold</b> 1 second exits.</span></li>
+    </ul>
+
+    <details id="settingsHome">
+      <summary>Settings</summary>
+      <div id="settingsPanel">
+        <div>Camera</div>
+        <div class="seg" id="camSeg">
+          <button type="button" data-cam="ultra">Ultra-wide 0.5×</button>
+          <button type="button" data-cam="main">Main 1×</button>
+        </div>
+        <div class="row">
+          <label for="lens">Lens distance</label><output id="lensVal"></output>
+          <input id="lens" type="range" min="50" max="76" step="1">
+        </div>
+        <div class="row">
+          <label for="size">Camera image size</label><output id="sizeVal"></output>
+          <input id="size" type="range" min="35" max="100" step="1">
+        </div>
+        <div class="row">
+          <label for="fovAdj">Field of view correction</label><output id="fovAdjVal"></output>
+          <input id="fovAdj" type="range" min="75" max="125" step="1">
+        </div>
+        <div class="row">
+          <label for="videoFile">Cinema video (optional)</label><output id="videoName">Demo reel</output>
+          <input id="videoFile" type="file" accept="video/*">
+        </div>
+        <p class="hint">Seeing double? Change <b>Lens distance</b> until the two pictures become one. Too zoomed in? Use Ultra-wide or lower the image size. If products slide when you turn your head, adjust the field of view correction.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section id="vr">
+  <canvas id="gl"></canvas>
+  <button id="gear" type="button" aria-label="Settings">⚙</button>
+  <div id="vrSettings">
+    <div class="sheet">
+      <div id="vrSlot"></div>
+      <button id="done" type="button">Done</button>
+    </div>
+  </div>
+  <div id="rotate">
+    <div>
+      <span class="ico">📱</span>
+      Turn your phone sideways
+      <small>If nothing happens, open Control Center and turn off Portrait Orientation Lock.</small>
+    </div>
+  </div>
+</section>
+
+<video id="cam" playsinline muted autoplay></video>
+
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.js" } }
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
