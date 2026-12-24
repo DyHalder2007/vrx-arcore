@@ -34,6 +34,11 @@ const els = {
 };
 
 const ARCORE_MODE = new URLSearchParams(location.search).has('arcore');
+const _yawV = new THREE.Vector3();
+function quatYaw(q) {
+  _yawV.set(0, 0, -1).applyQuaternion(q);
+  return Math.atan2(-_yawV.x, -_yawV.z);
+}
 const arcoreState = {
   active: false,
   tracking: false,
@@ -42,6 +47,15 @@ const arcoreState = {
   rawPos: new THREE.Vector3(),
   rawQuat: new THREE.Quaternion(),
   originPos: new THREE.Vector3(),
+  posOffset: new THREE.Vector3(),
+  savedPos: new THREE.Vector3(),
+  savedYaw: 0,
+  arcoreYawQuat: new THREE.Quaternion(),
+  gyroYawQuat: new THREE.Quaternion(),
+  gyroYawPending: false,
+  arcoreAlignPending: false,
+  arcorePosAlignPending: false,
+  waitingFreshPose: false,
   originSet: false,
   cameraOff: false,
   lastScale: -1,
@@ -53,7 +67,23 @@ window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
   arcoreState.rawPos.set(tx, ty, tz);
   arcoreState.rawQuat.set(qx, qy, qz, qw);
   if (fovY > 15 && fovY < 130) arcoreState.fovY = fovY;
-  if (!arcoreState.originSet && arcoreState.tracking) {
+  if (arcoreState.waitingFreshPose && !arcoreState.cameraOff) {
+    arcoreState.waitingFreshPose = false;
+  }
+  if (arcoreState.arcoreAlignPending && !arcoreState.cameraOff) {
+    const liveYaw = camera ? quatYaw(camera.quaternion) : arcoreState.savedYaw;
+    const dy = Math.atan2(Math.sin(liveYaw - quatYaw(arcoreState.rawQuat)), Math.cos(liveYaw - quatYaw(arcoreState.rawQuat)));
+    arcoreState.arcoreYawQuat.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, dy);
+    arcoreState.originPos.copy(arcoreState.rawPos);
+    arcoreState.posOffset.copy(arcoreState.savedPos);
+    arcoreState.originSet = true;
+    arcoreState.arcoreAlignPending = false;
+    arcoreState.arcorePosAlignPending = !arcoreState.tracking;
+  } else if (arcoreState.arcorePosAlignPending && arcoreState.tracking && !arcoreState.cameraOff) {
+    arcoreState.originPos.copy(arcoreState.rawPos);
+    arcoreState.posOffset.copy(arcoreState.savedPos);
+    arcoreState.arcorePosAlignPending = false;
+  } else if (!arcoreState.originSet && arcoreState.tracking) {
     arcoreState.originPos.copy(arcoreState.rawPos);
     arcoreState.originSet = true;
   }
@@ -442,18 +472,30 @@ const _q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // came
 let dragYaw = 0;   // mouse / keyboard look for testing on a computer
 let dragPitch = 0;
 
+const _gyroQ = new THREE.Quaternion();
 function updateHead() {
-  if (ARCORE_MODE && arcoreState.hasPose && !arcoreState.cameraOff) {
-    camera.position.copy(arcoreState.rawPos).sub(arcoreState.originPos);
-    camera.quaternion.copy(arcoreState.rawQuat);
+  if (ARCORE_MODE && arcoreState.hasPose && !arcoreState.cameraOff && !arcoreState.waitingFreshPose) {
+    camera.position.copy(arcoreState.rawPos).sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
+    camera.quaternion.copy(arcoreState.arcoreYawQuat).multiply(arcoreState.rawQuat);
     return;
   }
   if (orient.has) {
     _euler.set(orient.beta * D2R, orient.alpha * D2R, -orient.gamma * D2R, 'YXZ');
-    camera.quaternion.setFromEuler(_euler);
-    camera.quaternion.multiply(_q1);
-    camera.quaternion.multiply(_q0.setFromAxisAngle(_zee, -screenAngle() * D2R));
-  } else {
+    _gyroQ.setFromEuler(_euler);
+    _gyroQ.multiply(_q1);
+    _gyroQ.multiply(_q0.setFromAxisAngle(_zee, -screenAngle() * D2R));
+    if (ARCORE_MODE && (arcoreState.cameraOff || arcoreState.waitingFreshPose)) {
+      if (arcoreState.gyroYawPending) {
+        const dy = wrapAngle(arcoreState.savedYaw - quatYaw(_gyroQ));
+        arcoreState.gyroYawQuat.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, dy);
+        arcoreState.gyroYawPending = false;
+      }
+      camera.quaternion.copy(arcoreState.gyroYawQuat).multiply(_gyroQ);
+      camera.position.copy(arcoreState.savedPos);
+    } else {
+      camera.quaternion.copy(_gyroQ);
+    }
+  } else if (!(ARCORE_MODE && (arcoreState.cameraOff || arcoreState.waitingFreshPose))) {
     _euler.set(dragPitch, dragYaw, 0, 'YXZ');
     camera.quaternion.setFromEuler(_euler);
   }
@@ -478,6 +520,8 @@ let anchorYaw = 0;
 function recenter() {
   if (ARCORE_MODE && arcoreState.hasPose) {
     arcoreState.originPos.copy(arcoreState.rawPos);
+    arcoreState.posOffset.set(0, 0, 0);
+    arcoreState.savedPos.set(0, 0, 0);
     arcoreState.originSet = true;
   }
   const dir = headForward();
@@ -567,11 +611,25 @@ function setSnapGrid(on) {
 async function setCamera(on) {
   cameraEnabled = !!on;
   if (ARCORE_MODE) {
+    // Snapshot current world pose so panels stay locked in the exact same place across ON/OFF toggles.
+    if (camera) {
+      arcoreState.savedYaw = quatYaw(camera.quaternion);
+      arcoreState.savedPos.copy(camera.position);
+    }
     arcoreState.cameraOff = !cameraEnabled;
     const bg = cameraEnabled ? 'transparent' : '#000';
     document.documentElement.style.background = bg;
     document.body.style.background = bg;
-    if (cameraEnabled) arcoreState.originSet = false;
+    if (cameraEnabled) {
+      arcoreState.arcoreAlignPending = true;
+      arcoreState.arcorePosAlignPending = true;
+      arcoreState.waitingFreshPose = true;
+    } else {
+      arcoreState.gyroYawPending = true;
+      arcoreState.arcoreAlignPending = false;
+      arcoreState.arcorePosAlignPending = false;
+      arcoreState.waitingFreshPose = false;
+    }
     if (window.VRXNative && typeof window.VRXNative.setCameraActive === 'function') {
       try { window.VRXNative.setCameraActive(cameraEnabled); } catch (_) {}
     } else if (window.VRXNative && typeof window.VRXNative.setPassthrough === 'function') {
