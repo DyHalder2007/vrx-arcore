@@ -30,10 +30,18 @@ class StereoPassthroughRenderer(
     @Volatile
     var passthroughEnabled: Boolean = true
 
+    @Volatile
+    var cameraScale: Float = 1.0f
+
+    @Volatile
+    var eyeWFrac: Float = 0.5f
+
     private var texId = -1
     private var program = 0
     private var aPos = 0
     private var aUv = 0
+    private var uScale = -1
+    private var uTexel = -1
     private var viewportW = 1
     private var viewportH = 1
     private var lastPoseMs = 0L
@@ -66,9 +74,10 @@ class StereoPassthroughRenderer(
             """
             attribute vec4 aPos;
             attribute vec2 aUv;
+            uniform float uScale;
             varying vec2 vUv;
             void main() {
-                gl_Position = aPos;
+                gl_Position = vec4(aPos.xy * uScale, 0.0, 1.0);
                 vUv = aUv;
             }
             """.trimIndent()
@@ -79,9 +88,18 @@ class StereoPassthroughRenderer(
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             uniform samplerExternalOES uTex;
+            uniform vec2 uTexel;
             varying vec2 vUv;
             void main() {
-                gl_FragColor = texture2D(uTex, vUv);
+                vec3 c = texture2D(uTex, vUv).rgb;
+                vec3 n = texture2D(uTex, vUv + vec2(0.0, uTexel.y)).rgb;
+                vec3 s = texture2D(uTex, vUv - vec2(0.0, uTexel.y)).rgb;
+                vec3 e = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb;
+                vec3 w = texture2D(uTex, vUv - vec2(uTexel.x, 0.0)).rgb;
+                vec3 avg = 0.25 * (n + s + e + w);
+                vec3 mn = min(c, min(min(n, s), min(e, w)));
+                vec3 mx = max(c, max(max(n, s), max(e, w)));
+                gl_FragColor = vec4(clamp(c + (c - avg) * 0.40, mn, mx), 1.0);
             }
             """.trimIndent()
         )
@@ -91,6 +109,8 @@ class StereoPassthroughRenderer(
         GLES20.glLinkProgram(program)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUv = GLES20.glGetAttribLocation(program, "aUv")
+        uScale = GLES20.glGetUniformLocation(program, "uScale")
+        uTexel = GLES20.glGetUniformLocation(program, "uTexel")
         configuredSession = null
         viewportDirty = true
         uvReady = false
@@ -142,6 +162,12 @@ class StereoPassthroughRenderer(
                 GLES20.glUseProgram(program)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+                if (uScale >= 0) {
+                    GLES20.glUniform1f(uScale, cameraScale)
+                }
+                if (uTexel >= 0) {
+                    GLES20.glUniform2f(uTexel, 2.0f / viewportW.toFloat(), 1.0f / viewportH.toFloat())
+                }
 
                 quadCoords.position(0)
                 texUv.position(0)
@@ -151,11 +177,18 @@ class StereoPassthroughRenderer(
                 GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, texUv)
 
                 val halfW = viewportW / 2
-                GLES20.glViewport(0, 0, halfW, viewportH)
+                val eyeW = (viewportW * eyeWFrac).toInt().coerceIn(2, halfW)
+                val leftX = halfW - eyeW
+
+                GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+                GLES20.glViewport(leftX, 0, eyeW, viewportH)
+                GLES20.glScissor(leftX, 0, eyeW, viewportH)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                GLES20.glViewport(halfW, 0, viewportW - halfW, viewportH)
+                GLES20.glViewport(halfW, 0, eyeW, viewportH)
+                GLES20.glScissor(halfW, 0, eyeW, viewportH)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
 
                 GLES20.glDisableVertexAttribArray(aPos)
                 GLES20.glDisableVertexAttribArray(aUv)

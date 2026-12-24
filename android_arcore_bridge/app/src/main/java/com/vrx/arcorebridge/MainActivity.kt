@@ -26,8 +26,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Session
+import java.util.EnumSet
 
 /**
  * Native Android ARCore 6-DOF Pose Bridge for VR-X.
@@ -50,6 +53,12 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setPassthrough(enabled: Boolean) {
             renderer.passthroughEnabled = enabled
+        }
+
+        @JavascriptInterface
+        fun setCameraLayout(scale: Float, eyeWidthFraction: Float) {
+            renderer.cameraScale = scale.coerceIn(0.3f, 1.5f)
+            renderer.eyeWFrac = eyeWidthFraction.coerceIn(0.2f, 0.5f)
         }
     }
 
@@ -170,6 +179,19 @@ class MainActivity : AppCompatActivity() {
                     ArCoreApk.InstallStatus.INSTALLED -> Unit
                 }
                 session = Session(this).apply {
+                    // Pick highest GPU camera resolution (crisp 1080p passthrough) with lowest CPU image size (fast 6-DOF tracking)
+                    val filter60 = CameraConfigFilter(this).apply {
+                        targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60)
+                    }
+                    val configs = getSupportedCameraConfigs(filter60).ifEmpty {
+                        getSupportedCameraConfigs(CameraConfigFilter(this))
+                    }
+                    val best = configs.sortedWith(
+                        compareByDescending<CameraConfig> { it.textureSize.width * it.textureSize.height }
+                            .thenBy { it.imageSize.width * it.imageSize.height }
+                    ).firstOrNull()
+                    if (best != null) cameraConfig = best
+
                     configure(Config(this).apply {
                         focusMode = Config.FocusMode.AUTO
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE

@@ -43,6 +43,8 @@ const arcoreState = {
   rawQuat: new THREE.Quaternion(),
   originPos: new THREE.Vector3(),
   originSet: false,
+  lastScale: -1,
+  lastEyeFrac: -1,
 };
 window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
   arcoreState.active = true;
@@ -87,7 +89,7 @@ const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(set
 if (settings.wakeV !== 3) { settings.jarvisWake = true; settings.wakeV = 3; saveSettings(); }
 // v2 worlds: real 360° places arrived; start in the forest once (your later picks are kept).
 if (settings.envV !== 2) { settings.env = 'forest'; settings.envV = 2; saveSettings(); }
-const sizeKey = () => ((running ? activeCam : settings.cam) === 'ultra' ? 'sizeUltra' : 'sizeMain');
+const sizeKey = () => (((running && !ARCORE_MODE) ? activeCam : settings.cam) === 'ultra' ? 'sizeUltra' : 'sizeMain');
 
 const sliders = {
   lens: { key: () => 'lens', fmt: (v) => `${v} mm` },
@@ -651,11 +653,11 @@ let eyeRT = null, distortScene, distortMat;
 // whenever the frame rate drops, raised again when there's headroom. If a lower resolution
 // doesn't make it faster (e.g. Low Power Mode caps Safari at 30 fps), it goes back up.
 const _rawDpr = Math.max(window.devicePixelRatio || 2, 1);
-const _maxPr = ARCORE_MODE ? Math.min(_rawDpr, 1.5) : Math.min(_rawDpr, 2.0);
-const _startPr = ARCORE_MODE ? Math.min(_maxPr, 1.25) : _maxPr;
+const _maxPr = ARCORE_MODE ? Math.min(_rawDpr, 2.5) : Math.min(_rawDpr, 2.5);
+const _startPr = ARCORE_MODE ? Math.min(_maxPr, 1.6) : Math.min(_maxPr, 1.8);
 const quality = {
   max: _maxPr,
-  min: ARCORE_MODE ? 0.85 : Math.max(1.0, +(_maxPr * 0.65).toFixed(2)),
+  min: ARCORE_MODE ? 1.0 : Math.max(1.0, +(_maxPr * 0.6).toFixed(2)),
   pr: _startPr,
   good: 0,
   lockUntil: 0,
@@ -668,13 +670,13 @@ const quality = {
         else this.noRaiseUntil = now + 10000;
         this.last = null;
       }
-    } else if (fps < 50 && now > this.lockUntil && this.pr > this.min) {
+    } else if (fps < 52 && now > this.lockUntil && this.pr > this.min) {
       this.last = { fpsBefore: fps, at: now };
       next = Math.max(this.min, +(this.pr - 0.15).toFixed(2));
       this.good = 0;
-    } else if (fps >= 56) {
+    } else if (fps >= 55) {
       this.good++;
-      if (this.good >= 3 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.good = 0; }
+      if (this.good >= 2 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + 0.2).toFixed(2)); this.good = 0; }
     } else {
       this.good = 0;
     }
@@ -850,16 +852,16 @@ function initThree() {
   overlayMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthTest: false, depthWrite: false });
   overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
 
-  // 45 mm biconvex lens Brown-Conrady radial barrel distortion (single-tap for maximum mobile GPU FPS).
+  // 45 mm biconvex lens Brown-Conrady radial barrel distortion + lightweight Contrast-Adaptive Sharpening (CAS).
   distortScene = new THREE.Scene();
   distortMat = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false,
-    uniforms: { uMap: { value: null }, uK1: { value: 0.22 }, uK2: { value: 0.1 } },
+    uniforms: { uMap: { value: null }, uK1: { value: 0.22 }, uK2: { value: 0.1 }, uTexel: { value: new THREE.Vector2(1 / 1000, 1 / 1000) } },
     vertexShader: /* glsl */`
       varying vec2 vUv;
       void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
     fragmentShader: /* glsl */`
-      uniform sampler2D uMap; uniform float uK1; uniform float uK2;
+      uniform sampler2D uMap; uniform float uK1; uniform float uK2; uniform vec2 uTexel;
       varying vec2 vUv;
       void main() {
         vec2 p = vUv * 2.0 - 1.0;
@@ -871,8 +873,19 @@ function initThree() {
           return;
         }
         vec4 c = texture2D(uMap, uv);
+        vec3 col = c.rgb;
+        if (c.a > 0.15) {
+          vec3 n = texture2D(uMap, uv + vec2(0.0, uTexel.y)).rgb;
+          vec3 s = texture2D(uMap, uv - vec2(0.0, uTexel.y)).rgb;
+          vec3 e = texture2D(uMap, uv + vec2(uTexel.x, 0.0)).rgb;
+          vec3 w = texture2D(uMap, uv - vec2(uTexel.x, 0.0)).rgb;
+          vec3 avg = 0.25 * (n + s + e + w);
+          vec3 mn = min(col, min(min(n, s), min(e, w)));
+          vec3 mx = max(col, max(max(n, s), max(e, w)));
+          col = clamp(col + (col - avg) * 0.45, mn, mx);
+        }
         float edge = smoothstep(0.0, 0.03, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
-        gl_FragColor = vec4(c.rgb * edge, c.a * edge);
+        gl_FragColor = vec4(col * edge, c.a * edge);
       }`,
   });
   distortScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), distortMat));
@@ -1118,8 +1131,16 @@ function loop(now) {
   let rx = 1;
   let ry = 1;
   if (vAspect > eyeAspect) rx = eyeAspect / vAspect; else ry = vAspect / eyeAspect;
-  const scale = settings[activeCam === 'ultra' ? 'sizeUltra' : 'sizeMain'] / 100;
+  const scale = settings[sizeKey()] / 100;
   bgMesh.scale.set(scale, scale, 1);
+  if (ARCORE_MODE && window.VRXNative && typeof window.VRXNative.setCameraLayout === 'function') {
+    const eyeFrac = eyeW / Math.max(1, W);
+    if (Math.abs(scale - arcoreState.lastScale) > 1e-3 || Math.abs(eyeFrac - arcoreState.lastEyeFrac) > 1e-3) {
+      arcoreState.lastScale = scale;
+      arcoreState.lastEyeFrac = eyeFrac;
+      try { window.VRXNative.setCameraLayout(scale, eyeFrac); } catch (_) {}
+    }
+  }
   const bu = bgMesh.material.uniforms;
   bu.uRepeat.value.set(rx, ry);
   bu.uOffset.value.set((1 - rx) / 2, (1 - ry) / 2);
@@ -1127,7 +1148,10 @@ function loop(now) {
   const camFov = CAM_FOV[activeCam] * settings.fovAdj / 100;
   const tanLong = Math.tan((camFov / 2) * D2R);
   const tanHalfV = vw >= vh ? tanLong * (vh / vw) : tanLong;
-  const nextFov = (ARCORE_MODE && arcoreState.fovY > 15) ? arcoreState.fovY : (2 * Math.atan((tanHalfV * ry) / scale) / D2R);
+  const arcoreFov = arcoreState.fovY * (settings.fovAdj / 100);
+  const nextFov = (ARCORE_MODE && arcoreState.fovY > 15)
+    ? clamp(2 * Math.atan(Math.tan((arcoreFov / 2) * D2R) / Math.max(0.25, scale)) / D2R, 20, 130)
+    : (2 * Math.atan((tanHalfV * ry) / scale) / D2R);
   if (Math.abs(camera.fov - nextFov) > 1e-4 || Math.abs(camera.aspect - eyeAspect) > 1e-4) {
     camera.fov = nextFov;
     camera.aspect = eyeAspect;
@@ -1241,6 +1265,7 @@ function drawEye(x, w, h, cam) {
     distortMat.uniforms.uMap.value = eyeRT.texture;
     distortMat.uniforms.uK1.value = k1;
     distortMat.uniforms.uK2.value = k1 * 0.45;
+    distortMat.uniforms.uTexel.value.set(1 / rtW, 1 / rtH);
     renderer.render(distortScene, bgCam);
     return;
   }
