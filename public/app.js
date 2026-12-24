@@ -43,6 +43,7 @@ const arcoreState = {
   rawQuat: new THREE.Quaternion(),
   originPos: new THREE.Vector3(),
   originSet: false,
+  cameraOff: false,
   lastScale: -1,
   lastEyeFrac: -1,
 };
@@ -57,6 +58,9 @@ window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
     arcoreState.originSet = true;
   }
   arcoreState.hasPose = true;
+};
+window.__arcoreHands = (dets) => {
+  if (hands) hands.feedNative(dets);
 };
 
 let stream = null;
@@ -436,7 +440,7 @@ let dragYaw = 0;   // mouse / keyboard look for testing on a computer
 let dragPitch = 0;
 
 function updateHead() {
-  if (ARCORE_MODE && arcoreState.hasPose) {
+  if (ARCORE_MODE && arcoreState.hasPose && !arcoreState.cameraOff) {
     camera.position.copy(arcoreState.rawPos).sub(arcoreState.originPos);
     camera.quaternion.copy(arcoreState.rawQuat);
     return;
@@ -512,6 +516,12 @@ async function setHands(on) {
   if (settings.hands && !cameraEnabled) {
     await setCamera(true);
   }
+  if (ARCORE_MODE) {
+    hands.nativeMode = true;
+    if (window.VRXNative && typeof window.VRXNative.setHandsEnabled === 'function') {
+      try { window.VRXNative.setHandsEnabled(settings.hands); } catch (_) {}
+    }
+  }
   hands.setEnabled(settings.hands);
   if (settings.hands) {
     if (hands.status === 'loading') ctx.toast('✋ Loading hand tracking…', 2200);
@@ -554,13 +564,20 @@ function setSnapGrid(on) {
 async function setCamera(on) {
   cameraEnabled = !!on;
   if (ARCORE_MODE) {
+    arcoreState.cameraOff = !cameraEnabled;
     const bg = cameraEnabled ? 'transparent' : '#000';
     document.documentElement.style.background = bg;
     document.body.style.background = bg;
-    if (window.VRXNative && typeof window.VRXNative.setPassthrough === 'function') {
+    if (cameraEnabled) arcoreState.originSet = false;
+    if (window.VRXNative && typeof window.VRXNative.setCameraActive === 'function') {
+      try { window.VRXNative.setCameraActive(cameraEnabled); } catch (_) {}
+    } else if (window.VRXNative && typeof window.VRXNative.setPassthrough === 'function') {
       try { window.VRXNative.setPassthrough(cameraEnabled); } catch (_) {}
     }
-    if (ctx) ctx.toast(cameraEnabled ? '📷 Camera ON (ARCore passthrough)' : '📷 Camera OFF (black void · 6-DOF active)', 1800);
+    if (!cameraEnabled && hands) {
+      for (const h of hands.list) hands.lose(h);
+    }
+    if (ctx) ctx.toast(cameraEnabled ? '📷 Camera ON (ARCore 6-DOF active)' : '📷 Camera OFF (hardware paused · gyro 3-DOF)', 2000);
     return;
   }
   if (!cameraEnabled) {
@@ -653,8 +670,8 @@ let eyeRT = null, distortScene, distortMat;
 // whenever the frame rate drops, raised again when there's headroom. If a lower resolution
 // doesn't make it faster (e.g. Low Power Mode caps Safari at 30 fps), it goes back up.
 const _rawDpr = Math.max(window.devicePixelRatio || 2, 1);
-const _maxPr = ARCORE_MODE ? Math.min(_rawDpr, 2.5) : Math.min(_rawDpr, 2.5);
-const _startPr = ARCORE_MODE ? Math.min(_maxPr, 1.6) : Math.min(_maxPr, 1.8);
+const _maxPr = Math.min(_rawDpr, 2.5);
+const _startPr = ARCORE_MODE ? Math.min(_maxPr, 1.75) : Math.min(_maxPr, 1.8);
 const quality = {
   max: _maxPr,
   min: ARCORE_MODE ? 1.0 : Math.max(1.0, +(_maxPr * 0.6).toFixed(2)),
@@ -882,7 +899,7 @@ function initThree() {
           vec3 avg = 0.25 * (n + s + e + w);
           vec3 mn = min(col, min(min(n, s), min(e, w)));
           vec3 mx = max(col, max(max(n, s), max(e, w)));
-          col = clamp(col + (col - avg) * 0.45, mn, mx);
+          col = clamp(col + (col - avg) * 0.55, mn, mx);
         }
         float edge = smoothstep(0.0, 0.03, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
         gl_FragColor = vec4(col * edge, c.a * edge);
@@ -910,6 +927,11 @@ function initThree() {
   gaze.snapGrid = settings.snapGrid !== false;
   toast = new Toast(camera);
   hands = new Hands({ camera, gaze, toast: (m, ms) => toast.show(m, ms), tracker: () => tracker, fps: () => fpsShown }, els.video);
+  if (ARCORE_MODE) {
+    hands.nativeMode = true;
+    hands.status = 'ready';
+    hands.delegate = 'ARCore-Native';
+  }
   gaze.hand = hands;
   tracker = new Tracker({ scene, camera, gaze, toast: (m, ms) => (ctx ? ctx.toast(m, ms) : toast.show(m, ms)) });
   gaze.tracker = tracker;
@@ -1175,8 +1197,11 @@ function loop(now) {
 
   // Stage 3 UDP tracker + hands.
   tracker.update(dt);
-  if (cameraEnabled && (!ARCORE_MODE || stream)) {
-    hands.update(dt, { tanHalfV, aspect: vAspect }, immersion.value);
+  if (cameraEnabled) {
+    const handCam = ARCORE_MODE
+      ? { tanHalfV: Math.tan((camera.fov / 2) * D2R), aspect: eyeAspect }
+      : { tanHalfV, aspect: vAspect };
+    hands.update(dt, handCam, immersion.value);
   }
   gaze.update(dt);
   ctx.home.update(t, dt);

@@ -56,7 +56,7 @@ export function drawGlass(ctx, W, H, r, { tint = [30, 34, 48], alpha = 0.8, bord
 
 // Texture sharpness: max anisotropic filtering of this GPU (set once the renderer exists),
 // and a global multiplier on panel resolution.
-export const TEX = { aniso: 8, ppmScale: 1.75 };
+export const TEX = { aniso: 8, ppmScale: 2.0 };
 
 // A flat plane whose texture is drawn with the 2D canvas API.
 // draw(ctx, W, H, u): W/H in canvas pixels, u = canvas pixels per centimetre.

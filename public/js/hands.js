@@ -9,12 +9,17 @@ const CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
   [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
 ];
-const SEND_HZ = 24;
-const LOST_MS = 350;
+const SEND_HZ = 60;          // run at full camera cadence (gated by video.currentTime so zero duplicates)
+const IDLE_HZ = 20;          // fast ~50 ms wake-up when raising hand while staying light when idle
+const LOST_MS = 260;
+const GRAB_W = 192;          // 192x144 crisp dual-hand capture while staying fast on Android
+const PINCH_FREEZE_MS = 110; // lock cursor on pinch onset so fast taps never slip off buttons
+const DEADZONE = 0.0009;     // suppress tiny stationary landmark tremor
+const TIP_JOINTS = new Set([4, 8, 12, 16, 20]);
 
-// One-Euro filter: smooth when still, responsive when moving fast.
+// One-Euro filter: rock-steady when hovering, instant when sweeping fast.
 class OneEuro {
-  constructor(minCutoff = 1.0, beta = 0.7, dCutoff = 1.0) {
+  constructor(minCutoff = 3.0, beta = 1.4, dCutoff = 2.5) {
     Object.assign(this, { minCutoff, beta, dCutoff, x: null, dx: 0 });
   }
   static alpha(cutoff, dt) { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); }
@@ -41,6 +46,14 @@ class Hand {
     this.local = new THREE.Vector3(0, 0, -1); // same, camera space
     this.cursor = { x: 0.5, y: 0.5 };          // smoothed image coords of the pinch point
     this.target = null;
+    this.vx = 0;
+    this.vy = 0;
+    this.halfX = 0;
+    this.halfY = 0;
+    this.halfTargetX = 0;
+    this.halfTargetY = 0;
+    this.prevPinchRatio = 1;
+    this.pinchFreezeUntil = 0;
     this.fx = new OneEuro();
     this.fy = new OneEuro();
     this.pts = null;
@@ -68,32 +81,61 @@ export class Hands {
     this.video = video;
     this.status = 'off';      // off | loading | ready | error
     this.enabled = false;
+    this.nativeMode = false;
     this.list = [new Hand(0), new Hand(1)];
     this.lastResultT = 0;
     this.inflight = false;
     this.lastSend = 0;
+    this.lastVideoTime = -1;
     this.frameId = 0;
-    this.sendHz = SEND_HZ;    // detections per second (games raise it)
+    this.latencyMs = 24;
+    this.sendHz = SEND_HZ;    // detections per second when hand is active (games raise it)
     this.hideSkeleton = false; // a game draws its own hands
     this.cam = { tanHalfV: 0.6, aspect: 4 / 3 };
     this.grab = document.createElement('canvas');
-    this.grab.width = 640;
-    this.grab.height = 480;
-    this.g2d = this.grab.getContext('2d', { alpha: false, desynchronized: true });
-    this.skeletons = this.list.map(() => this.buildSkeleton());
+    this.grab.width = GRAB_W;
+    this.grab.height = Math.round(GRAB_W * 0.75);
+    this.g2d = this.grab.getContext('2d', { alpha: false });
+    this.skeletons = this.list.map((h) => this.buildSkeleton(h.slot));
+    this.bridges = this.list.map((h) => this.buildPinchBridge(h.slot));
   }
 
   get active() { return this.list.some((h) => h.active); }
   get count() { return this.list.filter((h) => h.active).length; }
 
   setEnabled(on) {
-    this.enabled = on;
-    if (on && this.status === 'off') this.start();
-    if (!on) for (const h of this.list) this.lose(h);
+    this.enabled = !!on;
+    if (this.enabled && !this.nativeMode && (this.status === 'off' || this.status === 'error')) this.start();
+    if (this.enabled && this.nativeMode) { this.status = 'ready'; this.delegate = 'ARCore-Native'; }
+    if (!this.enabled) {
+      this.inflight = false;
+      for (const h of this.list) this.lose(h);
+      if (this.ctx.gaze && this.ctx.gaze.handPointers) {
+        for (const p of this.ctx.gaze.handPointers) {
+          p.active = false;
+          p.hovered = null;
+          p.locked = null;
+          p.hit = null;
+        }
+      }
+    }
     for (const s of this.skeletons) s.group.visible = false;
+    for (const b of this.bridges) b.group.visible = false;
+  }
+
+  feedNative(dets) {
+    this.nativeMode = true;
+    this.status = 'ready';
+    this.delegate = 'ARCore-Native';
+    if (!this.enabled) return;
+    const now = performance.now();
+    const dt = Math.max(0.01, Math.min(0.15, (now - (this.lastResultT || now - 45)) / 1000));
+    this.lastResultT = now;
+    this.assign(dets || [], dt, now);
   }
 
   start() {
+    if (this.nativeMode) { this.status = 'ready'; this.delegate = 'ARCore-Native'; return; }
     this.status = 'loading';
     try {
       this.worker = new Worker(new URL('./hand-worker.js', import.meta.url), { type: 'module' });
@@ -111,7 +153,7 @@ export class Hands {
     if (m.type === 'ready') {
       this.status = 'ready';
       this.delegate = m.delegate;
-      this.ctx.toast('✋ Hand tracking on · use either hand · pinch to select', 2800);
+      this.ctx.toast('🙌 Both hands ON · pinch either hand · 2-hand pinch to resize', 3000);
     } else if (m.type === 'error') {
       this.status = 'error';
       this.error = m.message;
@@ -120,9 +162,15 @@ export class Hands {
       this.inflight = false;
       if (!this.enabled) return;
       const now = performance.now();
+      if (this.lastSend > 0) {
+        const rtt = Math.min(80, Math.max(8, now - this.lastSend));
+        this.latencyMs = this.latencyMs * 0.75 + rtt * 0.25;
+      }
       const dt = Math.max(0.01, (now - (this.lastResultT || now - 40)) / 1000);
       this.lastResultT = now;
       this.assign(m.hands || [], dt, now);
+      // Zero-gap pipeline chaining: dispatch the next new camera frame immediately without waiting for rAF.
+      if (this.active) this.pumpFrame(now);
     }
   }
 
@@ -132,10 +180,11 @@ export class Hands {
     const order = dets.map((d) => ({ d, w: d.pts[0] }));
     for (const { d, w } of order) {
       let best = null;
-      let bestD = 0.3;
+      let bestD = 0.35;
       for (const h of free) {
         if (!h.active || !h.wrist) continue;
-        const dd = Math.hypot(h.wrist[0] - w[0], h.wrist[1] - w[1]);
+        const sideBonus = (h.side && d.side && h.side === d.side) ? 0.08 : 0;
+        const dd = Math.hypot(h.wrist[0] - w[0], h.wrist[1] - w[1]) - sideBonus;
         if (dd < bestD) { bestD = dd; best = h; }
       }
       if (!best) best = [...free].find((h) => !h.active) || [...free][0];
@@ -149,7 +198,8 @@ export class Hands {
     const p = d.pts;
     const a = this.cam.aspect;
     const dist = (i, j) => Math.hypot((p[i][0] - p[j][0]) * a, p[i][1] - p[j][1]);
-    const palm = Math.max(1e-3, dist(0, 9));
+    // Tilt-proof palm scale: uses both wrist->middle and knuckle-width so tilting your hand never causes false pinches
+    const palm = Math.max(1e-3, dist(0, 9), dist(5, 17) * 1.15);
     const pinchRatio = dist(4, 8) / palm;
     const wasActive = h.active;
     h.active = true;
@@ -157,10 +207,16 @@ export class Hands {
     h.pts = p;
     h.wrist = p[0];
     h.side = d.side || h.side;
-    // pinch with hysteresis
-    h.pinchTarget = Math.min(1, Math.max(0, (0.55 - pinchRatio) / 0.33));
-    if (!h.pinching && pinchRatio < 0.26) this.setPinch(h, true);
-    else if (h.pinching && pinchRatio > 0.42) this.setPinch(h, false);
+    // Tight pinch distance: thumb and index must come close together to select
+    const pinchClosing = (h.prevPinchRatio - pinchRatio) / Math.max(dt, 0.01) > 2.2;
+    h.prevPinchRatio = pinchRatio;
+    h.pinchTarget = Math.min(1, Math.max(0, (0.42 - pinchRatio) / 0.20));
+    if (!h.pinching && (pinchRatio < 0.22 || (pinchRatio < 0.25 && pinchClosing))) {
+      h.pinchFreezeUntil = now + PINCH_FREEZE_MS;
+      this.setPinch(h, true);
+    } else if (h.pinching && pinchRatio > 0.34) {
+      this.setPinch(h, false);
+    }
     // Pose (ARC's rules): all fingers curled = fist; all extended with the thumb out = open palm.
     const extended = FINGERS.map(([, pip, tip]) => dist(tip, 0) > dist(pip, 0) * 1.12);
     const curled = FINGERS.map(([mcp, , tip]) => dist(tip, 0) < dist(mcp, 0) * 1.12);
@@ -175,16 +231,41 @@ export class Hands {
     if (cand === 'PINCH') { h.pose = 'PINCH'; h.candidateFrames = 0; }
     else if (cand === h.candidate) { if (++h.candidateFrames >= POSE_STABLE_FRAMES) h.pose = cand; }
     else { h.candidate = cand; h.candidateFrames = 1; if (h.pose === 'PINCH') h.pose = 'OTHER'; }
-    h.roll = Math.atan2(p[9][1] - p[0][1], (p[9][0] - p[0][0]) * a);
-    h.palm = palm;
-    h.palmPt = { x: (p[0][0] + p[9][0]) / 2, y: (p[0][1] + p[9][1]) / 2 };
-    // pointer: midpoint of thumb tip and index tip (stays put while you pinch)
-    const mx = (p[4][0] + p[8][0]) / 2;
-    const my = (p[4][1] + p[8][1]) / 2;
-    if (!wasActive) { h.fx.reset(); h.fy.reset(); }
-    // While pinching, follow the hand more calmly (closing the fingers shouldn't jolt the cursor).
-    h.fx.minCutoff = h.fy.minCutoff = h.pinching ? 0.6 : 1.0;
-    h.target = { x: h.fx.filter(mx, dt), y: h.fy.filter(my, dt) };
+    const rawRoll = Math.atan2(p[9][1] - p[0][1], (p[9][0] - p[0][0]) * a);
+    const rollDiff = Math.atan2(Math.sin(rawRoll - h.roll), Math.cos(rawRoll - h.roll));
+    h.roll = wasActive ? h.roll + rollDiff * Math.min(1, dt * 14) : rawRoll;
+    h.palm = wasActive ? damp(h.palm, palm, 14, dt) : palm;
+    const px = (p[0][0] + p[9][0]) / 2;
+    const py = (p[0][1] + p[9][1]) / 2;
+    h.palmPt = wasActive ? { x: damp(h.palmPt.x, px, 16, dt), y: damp(h.palmPt.y, py, 16, dt) } : { x: px, y: py };
+    // Exact midpoint of the line joining thumb tip (4) and index fingertip (8)
+    const mx = (p[4][0] + p[8][0]) * 0.5;
+    const my = (p[4][1] + p[8][1]) * 0.5;
+    h.halfTargetX = (p[8][0] - p[4][0]) * 0.5;
+    h.halfTargetY = (p[8][1] - p[4][1]) * 0.5;
+    if (!wasActive) {
+      h.fx.reset(); h.fy.reset(); h.vx = 0; h.vy = 0; h.pinchFreezeUntil = 0;
+      h.halfX = h.halfTargetX; h.halfY = h.halfTargetY;
+    }
+    // Calm down while pinching or pre-pinching, ultra-responsive when moving.
+    const calm = h.pinching || pinchRatio < 0.44;
+    h.fx.minCutoff = h.fy.minCutoff = h.pinching ? 0.85 : (pinchRatio < 0.44 ? 1.5 : 3.0);
+    if (now >= h.pinchFreezeUntil || !h.target) {
+      const fx = h.fx.filter(mx, dt);
+      const fy = h.fy.filter(my, dt);
+      // Dynamic latency-matched motion prediction cancels measured camera+worker pipeline delay
+      const lead = calm ? 0 : Math.min(0.042, Math.max(0.016, this.latencyMs * 0.00075));
+      h.vx = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fx.dx));
+      h.vy = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fy.dx));
+      const px = Math.min(1, Math.max(0, fx + Math.max(-0.04, Math.min(0.04, h.vx * lead))));
+      const py = Math.min(1, Math.max(0, fy + Math.max(-0.04, Math.min(0.04, h.vy * lead))));
+      if (!h.target || Math.hypot(px - h.target.x, py - h.target.y) > DEADZONE) {
+        h.target = { x: px, y: py };
+      }
+    } else {
+      h.vx = 0;
+      h.vy = 0;
+    }
     if (!wasActive) Object.assign(h.cursor, h.target);
   }
 
@@ -201,6 +282,8 @@ export class Hands {
     h.candidate = 'NONE';
     h.pts = null;
     h.wrist = null;
+    h.vx = 0;
+    h.vy = 0;
     h.fist = false;
   }
 
@@ -210,49 +293,120 @@ export class Hands {
     return out.set((x - 0.5) * 2 * tanHalfV * aspect, (0.5 - y) * 2 * tanHalfV, -1);
   }
 
+  pumpFrame(now) {
+    if (this.nativeMode || !this.enabled || this.status !== 'ready' || this.inflight) return;
+    const curFps = this.ctx.fps ? this.ctx.fps() : 60;
+    const baseHz = this.active ? this.sendHz : Math.min(this.sendHz, IDLE_HZ);
+    const targetHz = curFps > 0 && curFps < 46 ? Math.min(baseHz, 28) : baseHz;
+    const v = this.video;
+    if (now - this.lastSend < 1000 / targetHz || v.readyState < 2 || !v.videoWidth || v.currentTime === this.lastVideoTime) return;
+    this.lastSend = now;
+    this.lastVideoTime = v.currentTime;
+    const w = GRAB_W;
+    const h = Math.round(GRAB_W * v.videoHeight / v.videoWidth);
+    this.inflight = true;
+    const id = ++this.frameId;
+    // Render into 160x120 2D canvas so Android Chrome produces an ultra-fast RGBA ImageBitmap.
+    if (this.grab.width !== w) this.grab.width = w;
+    if (this.grab.height !== h) this.grab.height = h;
+    this.g2d.drawImage(v, 0, 0, w, h);
+    createImageBitmap(this.grab).then((bitmap) => {
+      if (!this.enabled) { bitmap.close(); this.inflight = false; return; }
+      this.worker.postMessage({ type: 'frame', bitmap, t: now, id }, [bitmap]);
+    }).catch(() => { this.inflight = false; });
+    setTimeout(() => { if (this.inflight && this.frameId === id) this.inflight = false; }, 320); // never get stuck
+  }
+
   // camInfo: { tanHalfV, aspect } of the camera picture, as used for the passthrough.
   update(dt, camInfo, immersion) {
     if (!this.enabled) return;
     this.cam = camInfo;
     const now = performance.now();
-
-    // Send a frame to the worker (one at a time, ~24 per second).
-    const v = this.video;
-    if (this.status === 'ready' && !this.inflight && now - this.lastSend > 1000 / this.sendHz && v.readyState >= 2 && v.videoWidth) {
-      this.lastSend = now;
-      const w = 640;
-      const h = Math.round(640 * v.videoHeight / v.videoWidth);
-      if (this.grab.height !== h) this.grab.height = h;
-      this.g2d.drawImage(v, 0, 0, w, h);
-      this.inflight = true;
-      const id = ++this.frameId;
-      createImageBitmap(this.grab).then((bitmap) => {
-        this.worker.postMessage({ type: 'frame', bitmap, t: now, id }, [bitmap]);
-      }).catch(() => { this.inflight = false; });
-      setTimeout(() => { if (this.inflight && this.frameId === id) this.inflight = false; }, 800); // never get stuck
-    }
+    this.pumpFrame(now);
 
     for (const h of this.list) {
       if (h.active && now - h.lastSeen > LOST_MS) this.lose(h);
       if (h.active && h.target) {
-        h.cursor.x = damp(h.cursor.x, h.target.x, 22, dt);
-        h.cursor.y = damp(h.cursor.y, h.target.y, 22, dt);
-        h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 20, dt);
+        // Inter-frame velocity extrapolation keeps the cursor moving smoothly at full 60+ FPS between detections.
+        const age = Math.min(0.032, Math.max(0, (now - h.lastSeen) / 1000));
+        const ex = Math.min(1, Math.max(0, h.target.x + h.vx * age * 0.55));
+        const ey = Math.min(1, Math.max(0, h.target.y + h.vy * age * 0.55));
+        const dist = Math.hypot(ex - h.cursor.x, ey - h.cursor.y);
+        const rate = 68 + Math.min(1, dist / 0.04) * 52;
+        h.cursor.x = damp(h.cursor.x, ex, rate, dt);
+        h.cursor.y = damp(h.cursor.y, ey, rate, dt);
+        h.halfX = damp(h.halfX, h.halfTargetX, 42, dt);
+        h.halfY = damp(h.halfY, h.halfTargetY, 42, dt);
+        h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 26, dt);
         this.toLocal(h.cursor.x, h.cursor.y, h.local).normalize();
         h.dir.copy(h.local).applyQuaternion(this.ctx.camera.quaternion);
       }
+      this.updatePinchBridge(this.bridges[h.slot], h);
       this.updateSkeleton(this.skeletons[h.slot], h, dt, immersion);
     }
   }
 
+  // Thin line connecting thumb tip (4) and index fingertip (8), placed at the exact reticle depth so
+  // the line's midpoint coincides 100% with the UI point marker in both stereo eyes.
+  buildPinchBridge(slot = 0) {
+    const mkMat = (color, opacity) => new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const lineMat = mkMat(slot === 0 ? 0x9eeeff : 0x7dffcc, 0.82);
+    const tipMat = mkMat(slot === 0 ? 0xcff6ff : 0xc2ffe8, 0.75);
+    const line = new THREE.Mesh(new THREE.CylinderGeometry(0.0010, 0.0010, 1, 6, 1, true), lineMat);
+    const tipA = new THREE.Mesh(new THREE.SphereGeometry(0.0020, 8, 6), tipMat);
+    const tipB = new THREE.Mesh(new THREE.SphereGeometry(0.0020, 8, 6), tipMat);
+    for (const o of [line, tipA, tipB]) { o.frustumCulled = false; o.renderOrder = 9992; }
+    const group = new THREE.Group();
+    group.add(line, tipA, tipB);
+    group.visible = false;
+    this.ctx.camera.add(group);
+    return { group, line, tipA, tipB, lineMat };
+  }
+
+  updatePinchBridge(br, h) {
+    const show = h.active && h.target && !this.hideSkeleton;
+    br.group.visible = !!show;
+    if (!show) return;
+    // Match the exact stereo depth of the UI hand reticle so midpoint & point marker coincide perfectly.
+    const hp = this.ctx.gaze && this.ctx.gaze.handPointers && this.ctx.gaze.handPointers[h.slot];
+    const DEPTH = hp && hp.active ? Math.min(30, Math.max(0.35, hp.dist - 0.01)) : 0.45;
+    const k = DEPTH / 0.45;
+    // Place the exact midpoint on h.local * DEPTH (identical to hp.reticle), and spread endpoints symmetrically.
+    _mid.copy(h.local).multiplyScalar(DEPTH);
+    this.toLocal(h.cursor.x - h.halfX, h.cursor.y - h.halfY, _pa).normalize().multiplyScalar(DEPTH);
+    this.toLocal(h.cursor.x + h.halfX, h.cursor.y + h.halfY, _pb).normalize().multiplyScalar(DEPTH);
+    // Enforce exact symmetry around _mid so the point marker is always dead-center on the line.
+    _d.subVectors(_pb, _pa).multiplyScalar(0.5);
+    _pa.copy(_mid).sub(_d);
+    _pb.copy(_mid).add(_d);
+    const len = _d.length() * 2;
+    br.tipA.position.copy(_pa);
+    br.tipB.position.copy(_pb);
+    br.tipA.scale.setScalar(k);
+    br.tipB.scale.setScalar(k);
+    if (len > 0.0015 * k) {
+      br.line.visible = true;
+      br.line.position.copy(_mid);
+      br.line.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, _d.normalize());
+      br.line.scale.set(k, len, k);
+    } else {
+      br.line.visible = false;
+    }
+    const p = h.pinch;
+    if (h.slot === 0) br.lineMat.color.setRGB(0.62 - p * 0.32, 0.93 + p * 0.07, 1.0 - p * 0.28);
+    else br.lineMat.color.setRGB(0.49 - p * 0.25, 1.0, 0.80 - p * 0.25);
+  }
+
   // Glowing "hologram" hand: thin capsules for bones, small spheres for joints.
   // (WebGL lines are always 1 px wide: invisible on a 3× phone screen.)
-  buildSkeleton() {
+  buildSkeleton(slot = 0) {
     const glass = (color, opacity) => new THREE.MeshBasicMaterial({
       color, transparent: true, opacity, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    const bones = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), glass(0x3fc8ff, 0.55), CONNECTIONS.length);
-    const joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8), glass(0xbff4ff, 0.9), 21);
+    const bones = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), glass(slot === 0 ? 0x3fc8ff : 0x36e6b0, 0.55), CONNECTIONS.length);
+    const joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8), glass(slot === 0 ? 0xbff4ff : 0xb8ffe6, 0.9), 21);
     for (const o of [bones, joints]) { o.frustumCulled = false; o.renderOrder = 9990; }
     const group = new THREE.Group();
     group.add(bones, joints);
@@ -270,7 +424,7 @@ export class Hands {
     for (let i = 0; i < 21; i++) {
       const s = sk.smooth[i];
       const q = h.pts[i];
-      for (let c = 0; c < 3; c++) s[c] = damp(s[c], q[c], 18, dt);
+      for (let c = 0; c < 3; c++) s[c] = damp(s[c], q[c], 14, dt);
       this.toLocal(s[0], s[1], sk.jp[i]).normalize().multiplyScalar(0.45 * (1 + s[2] * 1.2));
     }
     const m = _m;
@@ -285,7 +439,7 @@ export class Hands {
     });
     q.identity();
     for (let i = 0; i < 21; i++) {
-      const r = [4, 8, 12, 16, 20].includes(i) ? 0.0062 : 0.0042;
+      const r = TIP_JOINTS.has(i) ? 0.0062 : 0.0042;
       const pinchGlow = (i === 4 || i === 8) ? 1 + h.pinch * 0.6 : 1;
       m.compose(sk.jp[i], q, _sc.setScalar(r * pinchGlow));
       sk.joints.setMatrixAt(i, m);
@@ -301,3 +455,5 @@ const _q = new THREE.Quaternion();
 const _d = new THREE.Vector3();
 const _mid = new THREE.Vector3();
 const _sc = new THREE.Vector3();
+const _pa = new THREE.Vector3();
+const _pb = new THREE.Vector3();

@@ -24,6 +24,7 @@ import kotlin.math.atan
 class StereoPassthroughRenderer(
     private val activity: Activity,
     private val getSession: () -> Session?,
+    private val handTracker: NativeHandTracker?,
     private val onPose: (String) -> Unit
 ) : GLSurfaceView.Renderer {
 
@@ -194,8 +195,22 @@ class StereoPassthroughRenderer(
                 GLES20.glDisableVertexAttribArray(aUv)
             }
 
-            // Push true 6-DOF ARCore pose to WebView at up to ~60 Hz
+            // Feed ARCore CPU camera image to native MediaPipe hand tracker on background thread
             val now = System.currentTimeMillis()
+            if (passthroughEnabled && handTracker != null && handTracker.canAcceptFrame(now)) {
+                try {
+                    val camImg = frame.acquireCameraImage()
+                    try {
+                        handTracker.submitImage(camImg, rotation, now)
+                    } finally {
+                        camImg.close()
+                    }
+                } catch (_: Throwable) {
+                    // Camera image may not be ready on the very first frame
+                }
+            }
+
+            // Push true 6-DOF ARCore pose to WebView at up to ~60 Hz
             if (now - lastPoseMs >= 16L) {
                 lastPoseMs = now
                 val cam = frame.camera

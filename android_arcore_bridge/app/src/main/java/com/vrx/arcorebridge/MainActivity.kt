@@ -33,7 +33,7 @@ import com.google.ar.core.Session
 import java.util.EnumSet
 
 /**
- * Native Android ARCore 6-DOF Pose Bridge for VR-X.
+ * Native Android ARCore 6-DOF Pose Bridge + MediaPipe Hand Tracker for VR-X.
  * Bottom layer: GLSurfaceView running ARCore side-by-side stereo passthrough at 60 FPS.
  * Top layer: Transparent full-screen WebView running VR-X with `?arcore=1`.
  */
@@ -42,9 +42,12 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("vrx_arcore", MODE_PRIVATE) }
     private lateinit var glView: GLSurfaceView
     private lateinit var renderer: StereoPassthroughRenderer
+    private lateinit var handTracker: NativeHandTracker
     private lateinit var webView: WebView
     private var session: Session? = null
     private var installRequested = false
+    @Volatile private var userCameraEnabled = true
+    @Volatile private var userHandsEnabled = true
 
     private val defaultUrl: String
         get() = "http" + "://127.0.0.1:8080/?arcore=1"
@@ -53,6 +56,33 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setPassthrough(enabled: Boolean) {
             renderer.passthroughEnabled = enabled
+        }
+
+        @JavascriptInterface
+        fun setCameraActive(enabled: Boolean) {
+            runOnUiThread {
+                userCameraEnabled = enabled
+                renderer.passthroughEnabled = enabled
+                handTracker.enabled = enabled && userHandsEnabled
+                if (!enabled) {
+                    try { glView.onPause() } catch (_: Throwable) {}
+                    try { session?.pause() } catch (_: Throwable) {}
+                    glView.visibility = View.INVISIBLE
+                } else {
+                    glView.visibility = View.VISIBLE
+                    if (session == null) {
+                        ensureArCoreSession()
+                    }
+                    try { session?.resume() } catch (_: Throwable) {}
+                    try { glView.onResume() } catch (_: Throwable) {}
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setHandsEnabled(enabled: Boolean) {
+            userHandsEnabled = enabled
+            handTracker.enabled = enabled && userCameraEnabled
         }
 
         @JavascriptInterface
@@ -70,8 +100,12 @@ class MainActivity : AppCompatActivity() {
 
         val root = FrameLayout(this)
 
+        handTracker = NativeHandTracker(this) { js ->
+            webView.post { webView.evaluateJavascript(js, null) }
+        }
+
         // 1. Native ARCore stereo passthrough layer (bottom)
-        renderer = StereoPassthroughRenderer(this, { session }) { js ->
+        renderer = StereoPassthroughRenderer(this, { session }, handTracker) { js ->
             webView.post { webView.evaluateJavascript(js, null) }
         }
         glView = GLSurfaceView(this).apply {
@@ -165,44 +199,53 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensureArCoreSession(): Boolean {
+        if (session != null) return true
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return false
+        return try {
+            when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
+                ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
+                    installRequested = true
+                    false
+                }
+                ArCoreApk.InstallStatus.INSTALLED -> {
+                    session = Session(this).apply {
+                        // Highest GPU camera resolution (crisp 1080p passthrough) + lowest CPU image size (fast tracking & hand input)
+                        val filter60 = CameraConfigFilter(this).apply {
+                            targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60)
+                        }
+                        val configs = getSupportedCameraConfigs(filter60).ifEmpty {
+                            getSupportedCameraConfigs(CameraConfigFilter(this))
+                        }
+                        val best = configs.sortedWith(
+                            compareByDescending<CameraConfig> { it.textureSize.width * it.textureSize.height }
+                                .thenBy { it.imageSize.width * it.imageSize.height }
+                        ).firstOrNull()
+                        if (best != null) cameraConfig = best
+
+                        configure(Config(this).apply {
+                            focusMode = Config.FocusMode.AUTO
+                            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                            planeFindingMode = Config.PlaneFindingMode.DISABLED
+                        })
+                    }
+                    true
+                }
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "ARCore unavailable: ${e.message}", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         hideSystemUi()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
-        if (session == null) {
-            try {
-                when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
-                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
-                        installRequested = true
-                        return
-                    }
-                    ArCoreApk.InstallStatus.INSTALLED -> Unit
-                }
-                session = Session(this).apply {
-                    // Pick highest GPU camera resolution (crisp 1080p passthrough) with lowest CPU image size (fast 6-DOF tracking)
-                    val filter60 = CameraConfigFilter(this).apply {
-                        targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60)
-                    }
-                    val configs = getSupportedCameraConfigs(filter60).ifEmpty {
-                        getSupportedCameraConfigs(CameraConfigFilter(this))
-                    }
-                    val best = configs.sortedWith(
-                        compareByDescending<CameraConfig> { it.textureSize.width * it.textureSize.height }
-                            .thenBy { it.imageSize.width * it.imageSize.height }
-                    ).firstOrNull()
-                    if (best != null) cameraConfig = best
-
-                    configure(Config(this).apply {
-                        focusMode = Config.FocusMode.AUTO
-                        updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                        planeFindingMode = Config.PlaneFindingMode.DISABLED
-                    })
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this, "ARCore unavailable: ${e.message}", Toast.LENGTH_LONG).show()
-                return
-            }
+        if (!userCameraEnabled) {
+            glView.visibility = View.INVISIBLE
+            return
         }
+        if (!ensureArCoreSession()) return
         try {
             session?.resume()
             glView.onResume()
@@ -217,6 +260,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        handTracker.close()
         session?.close()
         session = null
         super.onDestroy()

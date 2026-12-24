@@ -33,6 +33,11 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Bundle hand_landmarker.task into Android assets
+        run: |
+          mkdir -p android_arcore_bridge/app/src/main/assets
+          cp public/vendor/mediapipe/hand_landmarker.task android_arcore_bridge/app/src/main/assets/hand_landmarker.task
+
       - name: Build Debug APK
         working-directory: android_arcore_bridge
         run: gradle assembleDebug --stacktrace
