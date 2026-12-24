@@ -15,5 +15,11 @@ if not exist node_modules (
   call npm install --no-audit --no-fund
 )
 if not exist .env copy .env.example .env >nul
+where adb >nul 2>nul
+if not errorlevel 1 (
+  echo   Setting up USB adb reverse (ports 8080 and 8443^)...
+  adb reverse tcp:8080 tcp:8080 >nul 2>nul
+  adb reverse tcp:8443 tcp:8443 >nul 2>nul
+)
 node server.js
 pause

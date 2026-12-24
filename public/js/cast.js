@@ -1,7 +1,7 @@
 // Live cast (headset side): when someone opens /live.html on the PC, stream this page's
 // rendered view (and its sound) to them with WebRTC. Nothing is sent while no one watches.
 const rid = () => Math.random().toString(36).slice(2, 10);
-const MAX_EYE = 1440;          // longest side of the streamed picture (px)
+const MAX_EYE = 1280;          // crisp HD single-eye live view without stalling phone VR FPS
 const FULL = { x: 0, w: 1 };   // what viewers are told: the stream is already one eye
 
 export class Cast {
@@ -26,9 +26,12 @@ export class Cast {
     this.eyeCtx = this.eye.getContext('2d', { alpha: false });
   }
 
-  // Called after every rendered frame: copies the left eye into the stream (only while watched).
+  // Called after every rendered frame: copies the left eye into the stream at 30 Hz (only while watched).
   frame() {
     if (!this.pcs.size || !this.layout) return;
+    const now = performance.now();
+    if (this.lastFrameAt && now - this.lastFrameAt < 33) return;
+    this.lastFrameAt = now;
     const c = this.canvas;
     const sx = Math.round(this.layout.x * c.width);
     const sw = Math.round(this.layout.w * c.width);
@@ -99,9 +102,10 @@ export class Cast {
 
   getStream() {
     if (!this.stream || this.stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+      this.lastFrameAt = 0;
       this.frame(); // a first picture before the track starts
       this.stream = this.eye.captureStream(30);
-      for (const t of this.stream.getVideoTracks()) { try { t.contentHint = 'motion'; } catch (_) { /* old browser */ } }
+      for (const t of this.stream.getVideoTracks()) { try { t.contentHint = 'detail'; } catch (_) { /* old browser */ } }
     }
     const audio = this.audioStream && this.audioStream();
     if (audio) for (const t of audio.getAudioTracks()) if (!this.stream.getAudioTracks().includes(t)) this.stream.addTrack(t);
@@ -131,17 +135,18 @@ export class Cast {
       if (s.track && s.track.kind === 'video') {
         const p = s.getParameters();
         p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
-        p.encodings[0].maxBitrate = 12_000_000;  // the hotspot is local: plenty of room
+        p.encodings[0].maxBitrate = 14_000_000;  // crisp 30 fps live view with low phone encode overhead
         p.encodings[0].maxFramerate = 30;
         p.encodings[0].scaleResolutionDownBy = 1;
         p.encodings[0].priority = 'high';
         p.encodings[0].networkPriority = 'high';
-        p.degradationPreference = 'balanced';    // keep motion smooth instead of freezing frames
+        p.degradationPreference = 'maintain-resolution';
         s.setParameters(p).catch(() => {});
       }
     }
     const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
+    const boostedSdp = offer.sdp.replace(/(a=fmtp:[^\r\n]+)/g, (m) => (/x-google-max-bitrate/.test(m) ? m : `${m};x-google-min-bitrate=6000;x-google-start-bitrate=12000;x-google-max-bitrate=20000`));
+    await pc.setLocalDescription({ type: offer.type, sdp: boostedSdp });
     await this.send(vid, { type: 'offer', sdp: pc.localDescription.toJSON() });
     await this.send(vid, { type: 'layout', layout: FULL });
   }
@@ -151,6 +156,11 @@ export class Cast {
     if (!entry) return;
     this.pcs.delete(vid);
     try { entry.pc.close(); } catch (_) { /* already closed */ }
+    // When no Normal View / Live viewers remain, stop captureStream completely so zero video work runs on the phone.
+    if (this.pcs.size === 0 && this.stream) {
+      this.stream.getVideoTracks().forEach((t) => t.stop());
+      this.stream = null;
+    }
     this.onViewers(this.pcs.size, 'leave');
   }
 }

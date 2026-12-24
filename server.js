@@ -6,6 +6,7 @@
 
 const https = require('https');
 const http = require('http');
+const dgram = require('dgram');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -256,6 +257,79 @@ function handleSignal(req, res, url) {
 }
 
 // ---------------------------------------------------------------------------
+// Stage 3 UDP 5005 tracker bridge (ESP32 + MPU6050 + ArUco / MediaPipe webcam fallback)
+// Listens on UDP 5005 and broadcasts latest JSON packets to the headset over SSE (/tracker/events).
+// ---------------------------------------------------------------------------
+const TRACKER_UDP_PORT = Number(process.env.TRACKER_UDP_PORT) || 5005;
+const trackerClients = new Set();
+let trackerLatest = null;
+let trackerLastAt = 0;
+let trackerLastPush = 0;
+let trackerLastPeer = '';
+
+try {
+  const udp = dgram.createSocket('udp4');
+  udp.on('error', (err) => console.warn(`  [tracker] UDP ${TRACKER_UDP_PORT} skipped (${err.code || err.message})`));
+  udp.on('message', (buf, rinfo) => {
+    try {
+      const raw = buf.toString('utf8').trim();
+      if (!raw || raw[0] !== '{') return;
+      const peer = `${rinfo.address}:${rinfo.port}`;
+      if (raw.includes('"discover"')) {
+        const ack = Buffer.from('VRX_ACK');
+        udp.send(ack, rinfo.port, rinfo.address);
+        if (trackerLastPeer !== peer) {
+          trackerLastPeer = peer;
+          console.log(`  [tracker] ESP32 discovered at ${peer} -> sent VRX_ACK`);
+        }
+        return;
+      }
+      if (trackerLastPeer !== peer) {
+        trackerLastPeer = peer;
+        console.log(`  [tracker] Controller connected from ${peer}`);
+      }
+      trackerLatest = raw;
+      const now = Date.now();
+      trackerLastAt = now;
+      // Low-latency 6 ms (~166 Hz) bridge; always flush tap/recenter pulses immediately.
+      const urgent = /"(?:tap|recenter)"\s*:\s*[1-9]/.test(raw);
+      if (trackerClients.size && (urgent || now - trackerLastPush >= 6)) {
+        trackerLastPush = now;
+        const payload = `data: ${raw}\n\n`;
+        for (const res of trackerClients) res.write(payload);
+      }
+    } catch (_) { /* ignore malformed packet */ }
+  });
+  udp.bind(TRACKER_UDP_PORT, '0.0.0.0', () => {
+    try { udp.setBroadcast(true); } catch (_) { /* optional */ }
+    console.log(`  [tracker] UDP 6-DOF bridge listening on port ${TRACKER_UDP_PORT}`);
+  });
+} catch (err) {
+  console.warn(`  [tracker] UDP init failed: ${err.message}`);
+}
+
+function handleTracker(req, res, url) {
+  if (req.method === 'GET' && url.pathname === '/tracker/state') {
+    return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      .end(JSON.stringify({ port: TRACKER_UDP_PORT, active: Date.now() - trackerLastAt < 1000, clients: trackerClients.size }));
+  }
+  if (req.method === 'GET' && url.pathname === '/tracker/events') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    req.socket.setTimeout(0);
+    req.socket.setNoDelay(true); // Disable TCP Nagle buffering for instant IMU delivery
+    req.socket.setKeepAlive(true);
+    trackerClients.add(res);
+    if (trackerLatest && Date.now() - trackerLastAt < 1000) res.write(`data: ${trackerLatest}\n\n`);
+    const hb = setInterval(() => res.write(': hb\n\n'), 15000);
+    req.on('close', () => { clearInterval(hb); trackerClients.delete(res); });
+    return;
+  }
+  res.writeHead(404).end();
+}
+
+
+
+// ---------------------------------------------------------------------------
 // PC control: the headset can move/click the mouse, scroll, press media keys and open
 // websites on this PC, but only while /desktop.html (opened on this PC) has
 // "Allow control from VR" switched on. That switch only works from this PC itself.
@@ -355,11 +429,31 @@ function openUrl(u) {
   return true;
 }
 
+let speakProc = null;
+function speakOnPc(text) {
+  return new Promise((resolve, reject) => {
+    if (process.platform !== 'win32') return reject(new Error('Windows only'));
+    if (speakProc) { try { speakProc.kill(); } catch (_) {} speakProc = null; }
+    const safe = String(text || '').slice(0, 600).replace(/'/g, "''");
+    const script = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = 1; $s.Speak('${safe}')`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: 'ignore', windowsHide: true });
+    speakProc = child;
+    child.on('error', (e) => { if (speakProc === child) speakProc = null; reject(e); });
+    child.on('close', () => { if (speakProc === child) speakProc = null; resolve(); });
+  });
+}
+
 async function handlePc(req, res, url) {
   const json = (code, obj) => res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(obj));
   try {
     if (req.method === 'GET' && url.pathname === '/pc/state') return json(200, { allowed: pc.allowed, bounds: pc.bounds });
     const body = await readBody(req);
+    if (url.pathname === '/pc/speak') {
+      if (!body.text) return json(400, { error: 'empty' });
+      await speakOnPc(body.text);
+      return json(200, { ok: true });
+    }
     if (url.pathname === '/pc/allow') {
       if (!isLoopback(req)) return json(403, { error: 'Only the PC itself can allow control.' });
       pc.allowed = !!body.on;
@@ -823,9 +917,24 @@ function handle(req, res) {
   let url;
   try { url = new URL(req.url, 'https://x'); } catch (_) { res.writeHead(400).end(); return; }
   if (url.pathname.startsWith('/signal/')) handleSignal(req, res, url);
+  else if (url.pathname.startsWith('/tracker/')) handleTracker(req, res, url);
+
   else if (url.pathname.startsWith('/pc/')) handlePc(req, res, url);
   else if (url.pathname.startsWith('/jarvis')) handleJarvis(req, res, url);
   else if (url.pathname === '/rec/mp4') handleRec(req, res);
+  else if (req.method === 'GET' && url.pathname === '/network-info') {
+    const list = localIPs();
+    // Prefer Windows Mobile Hotspot (192.168.137.1) and standard 192.168.x.x / 10.x.x.x LAN IPs first
+    const rank = (ip) => (ip === '192.168.137.1' ? 0 : ip.startsWith('192.168.') ? 1 : ip.startsWith('10.') ? 2 : 3);
+    list.sort((a, b) => rank(a) - rank(b));
+    const items = list.map((ip) => ({
+      ip,
+      label: ip === '192.168.137.1' ? `${ip} (Windows Hotspot)` : ip,
+      url: `https://${ip}:${HTTPS_PORT}`,
+    }));
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ httpsPort: HTTPS_PORT, httpPort: HTTP_PORT, udpPort: 5005, items }));
+  }
   else serveStatic(req, res);
 }
 
@@ -833,17 +942,22 @@ const ips = localIPs();
 const creds = ensureCert(ips);
 
 https.createServer(creds, handle).listen(HTTPS_PORT, '0.0.0.0', () => {
-  console.log('\n  NeoView is running. On your phone (same Wi-Fi / hotspot), open in Safari:\n');
+  console.log('\n  NeoView is running.\n');
+  console.log(`  USB Android Chrome (adb reverse tcp:${HTTP_PORT} tcp:${HTTP_PORT}, no cert warning):`);
+  console.log(`    127.0.0.1:${HTTP_PORT}`);
+  console.log('\n  Wi-Fi / hotspot (HTTPS):');
   for (const ip of ips) console.log(`    https://${ip}:${HTTPS_PORT}`);
-  console.log(`\n  On this computer: https://localhost:${HTTPS_PORT}`);
-  console.log(`  Live view (for screen recording): https://localhost:${HTTPS_PORT}/live.html`);
-  console.log(USE_API ? '  JARVIS: using your Anthropic API key (.env)' : '  JARVIS: using the Claude Code CLI on this PC (or add ANTHROPIC_API_KEY to .env)');
-  console.log('\n  Safari will warn "This Connection Is Not Private" (self-signed certificate).');
-  console.log('  Tap "Show Details" -> "visit this website" -> "Visit Website". Then allow Camera + Motion.\n');
+  console.log(`\n  On this computer: localhost:${HTTP_PORT}  (or https://localhost:${HTTPS_PORT})`);
+  console.log(`  PC Screen share:  localhost:${HTTP_PORT}/desktop.html`);
+  console.log(`  Live view:        localhost:${HTTP_PORT}/live.html`);
+  console.log(USE_API ? '  JARVIS: using your Anthropic API key (.env)' : '  JARVIS: using Claude Code CLI (or set ANTHROPIC_API_KEY in .env)');
+  console.log('');
 });
 
-// Plain-http helper: redirects http://IP:8080 to the https address.
+// HTTP server: serves directly on loopback (USB adb reverse -> 127.0.0.1:8080 Secure Context);
+// redirects LAN HTTP requests to HTTPS.
 http.createServer((req, res) => {
+  if (isLoopback(req)) { handle(req, res); return; }
   const host = (req.headers.host || 'localhost').split(':')[0];
   res.writeHead(302, { Location: `https://${host}:${HTTPS_PORT}${req.url}` }).end();
-}).listen(HTTP_PORT, '0.0.0.0').on('error', () => { /* port busy: skip the redirect helper */ });
+}).listen(HTTP_PORT, '0.0.0.0').on('error', () => { /* port busy: skip HTTP server */ });

@@ -94,6 +94,7 @@ export function createWidgets(ctx) {
 
   let lastSec = -1;
   return {
+    get groups() { return widgets.map((w) => w.win.group); },
     get isOpen() { return widgets.some((w) => w.p.open); },
     open() {
       for (const w of widgets) {

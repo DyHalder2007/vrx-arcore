@@ -3,67 +3,153 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NeoView · PC Screen</title>
+<title>NeoView · Laptop Studio &amp; Normal View</title>
 <style>
-  :root { color-scheme: dark; --fg: #f2f6ff; --dim: #93a1bd; --acc: #5fd8ff; --ok: #3ee39a; --warn: #ffb45a; }
+  :root { color-scheme: dark; --fg: #f2f6ff; --dim: #93a1bd; --acc: #5fd8ff; --ok: #3ee39a; --warn: #ffb45a; --card: rgba(255,255,255,0.06); --line: rgba(255,255,255,0.14); }
   * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; font: 15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg);
-    background: radial-gradient(1200px 700px at 20% 0%, #13305a 0%, #070b16 55%, #04060c 100%); display: grid; place-items: center; }
-  main { width: min(760px, 92vw); padding: 36px; border-radius: 28px; background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.14); backdrop-filter: blur(30px); box-shadow: 0 30px 80px rgba(0,0,0,0.45); }
-  header { display: flex; align-items: center; gap: 16px; margin-bottom: 22px; }
-  header .logo { width: 64px; height: 64px; flex: none; filter: drop-shadow(0 8px 20px rgba(0,0,0,0.45)); }
-  h1 { margin: 0; font-size: 26px; font-weight: 650; letter-spacing: -0.02em; }
-  .sub { color: var(--dim); margin: 2px 0 0; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px; border-radius: 16px;
-    background: rgba(255,255,255,0.05); margin-top: 12px; }
+  body { margin: 0; min-height: 100vh; font: 14.5px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg);
+    background: radial-gradient(1200px 700px at 15% 0%, #13305a 0%, #070b16 55%, #04060c 100%);
+    padding: 20px; display: flex; flex-direction: column; gap: 18px; }
+  .grid { width: min(1560px, 100%); margin: 0 auto; display: grid; grid-template-columns: minmax(360px, 460px) 1fr; gap: 18px; align-items: stretch; flex: 1; }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .panel { padding: 26px; border-radius: 24px; background: var(--card); border: 1px solid var(--line);
+    backdrop-filter: blur(28px); box-shadow: 0 24px 70px rgba(0,0,0,0.45); display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+  header .logo { width: 52px; height: 52px; flex: none; filter: drop-shadow(0 8px 18px rgba(0,0,0,0.45)); }
+  h1, h2 { margin: 0; font-weight: 650; letter-spacing: -0.02em; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 18px; }
+  .sub { color: var(--dim); margin: 2px 0 0; font-size: 13.5px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 16px; border-radius: 14px;
+    background: rgba(255,255,255,0.05); margin-top: 10px; }
   .row b { display: block; font-weight: 600; }
-  .row span { color: var(--dim); font-size: 13.5px; }
-  button { font: inherit; font-weight: 600; color: #04121c; background: var(--acc); border: 0; border-radius: 999px; padding: 10px 20px; cursor: pointer; white-space: nowrap; }
-  button.ghost { background: rgba(255,255,255,0.12); color: var(--fg); }
-  .switch { position: relative; width: 52px; height: 30px; flex: none; }
+  .row span { color: var(--dim); font-size: 12.8px; }
+  button, a.btn { font: inherit; font-weight: 600; color: #04121c; background: var(--acc); border: 0; border-radius: 999px;
+    padding: 9px 18px; cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  button.ghost, a.btn.ghost { background: rgba(255,255,255,0.11); color: var(--fg); border: 1px solid rgba(255,255,255,0.14); padding: 7px 13px; font-size: 13px; }
+  button.ghost:hover, a.btn.ghost:hover { background: rgba(255,255,255,0.18); }
+  select { font: inherit; font-size: 13px; color: var(--fg); background: rgba(8,14,26,0.9); border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 10px; padding: 7px 10px; cursor: pointer; max-width: 205px; }
+  .switch { position: relative; width: 50px; height: 28px; flex: none; }
   .switch input { opacity: 0; width: 0; height: 0; }
   .switch i { position: absolute; inset: 0; border-radius: 999px; background: rgba(255,255,255,0.18); transition: .2s; cursor: pointer; }
-  .switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: .2s; }
+  .switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: .2s; }
   .switch input:checked + i { background: var(--ok); }
   .switch input:checked + i::after { transform: translateX(22px); }
-  video { width: 100%; border-radius: 14px; margin-top: 16px; background: #000; display: none; }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #556; margin-right: 8px; vertical-align: 1px; }
+  video { width: 100%; border-radius: 14px; margin-top: 14px; background: #000; display: none; border: 1px solid rgba(255,255,255,0.12); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #556; margin-right: 7px; vertical-align: 1px; }
   .dot.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
-  .note { color: var(--dim); font-size: 13px; margin-top: 18px; }
+  .note { color: var(--dim); font-size: 12.5px; margin: 14px 0 0; }
   .note b { color: var(--warn); font-weight: 600; }
-  #log { color: var(--dim); font-size: 12.5px; margin-top: 10px; min-height: 1.4em; }
+  #log { color: var(--acc); font-size: 12.5px; margin-top: 8px; min-height: 1.4em; }
+
+  /* Wireless QR Connect card */
+  .qr-card { margin-top: 12px; padding: 14px 16px; border-radius: 16px; background: rgba(95,216,255,0.07); border: 1px solid rgba(95,216,255,0.22); display: flex; gap: 14px; align-items: center; }
+  #qrBox { width: 136px; height: 136px; flex: none; border-radius: 12px; overflow: hidden; background: #fff; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }
+  #qrBox svg { width: 100%; height: 100%; display: block; }
+  .qr-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+  .qr-info b { font-size: 14px; display: block; }
+  .qr-url { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--acc); word-break: break-all; }
+  .qr-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+  .qr-tip { color: var(--dim); font-size: 11.8px; line-height: 1.35; }
+
+  /* Normal View panel (right side) */
+  .live-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  .live-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .nv-toggle { display: inline-flex; align-items: center; gap: 9px; padding: 6px 12px; border-radius: 999px;
+    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .live-wrap { position: relative; flex: 1; min-height: 520px; border-radius: 16px; overflow: hidden; background: #04070e; border: 1px solid rgba(255,255,255,0.14); display: flex; align-items: center; justify-content: center; }
+  #liveFrame { width: 100%; height: 100%; min-height: 520px; border: 0; display: block; background: #000; }
+  #liveFrame.off { display: none; }
+  #liveOffMsg { text-align: center; padding: 32px 24px; max-width: 420px; color: var(--dim); }
+  #liveOffMsg b { display: block; color: var(--fg); font-size: 17px; margin-bottom: 6px; }
+  #liveOffMsg.hidden { display: none; }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="31" fill="#1d8ff2"/><g transform="translate(17.3 17.3) scale(1.22)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></g></svg>
-    <div>
-      <h1>PC Screen for NeoView</h1>
-      <p class="sub">Share this PC's screen into your headset: YouTube, browsing, anything.</p>
+<div class="grid">
+  <!-- Left Panel: Laptop Screen → VR -->
+  <section class="panel">
+    <header>
+      <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="31" fill="#1d8ff2"/><g transform="translate(17.3 17.3) scale(1.22)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></g></svg>
+      <div>
+        <h1>Laptop Screen → VR</h1>
+        <p class="sub">Stream this laptop into VR at high bitrate &amp; auto-open the VR panel.</p>
+      </div>
+    </header>
+
+    <div class="row">
+      <div>
+        <b><span class="dot" id="shareDot"></span>Screen sharing</b>
+        <span id="shareText">Not sharing. Choose "Entire screen" so clicks land accurately.</span>
+        <span id="streamStats" style="display:block;color:var(--acc);font-size:12px;margin-top:3px;"></span>
+      </div>
+      <button id="share" type="button">Share screen</button>
     </div>
-  </header>
 
-  <div class="row">
-    <div><b><span class="dot" id="shareDot"></span>Screen sharing</b><span id="shareText">Not sharing. Choose "Entire screen" so clicks land in the right place.</span></div>
-    <button id="share">Share screen</button>
-  </div>
+    <div class="row">
+      <div><b>Stream quality</b><span>Full native resolution H.264 stream (no DPI downscaling).</span></div>
+      <select id="quality">
+        <option value="native">Native Crisp · 60fps (35 Mbps)</option>
+        <option value="ultra">Ultra · 1440p 60fps (25 Mbps)</option>
+        <option value="sharp">Sharp Text · 1440p 30fps (18 Mbps)</option>
+        <option value="smooth">Smooth · 1080p 60fps (16 Mbps)</option>
+      </select>
+    </div>
 
-  <div class="row">
-    <div><b>Allow control from VR</b><span>Point and pinch in the headset to move and click this PC's mouse, scroll, and press media keys.</span></div>
-    <label class="switch"><input type="checkbox" id="allow"><i></i></label>
-  </div>
+    <div class="row">
+      <div><b>Allow control from VR</b><span>Point and pinch (or 6-DOF trigger) to move and click this laptop's mouse.</span></div>
+      <label class="switch"><input type="checkbox" id="allow"><i></i></label>
+    </div>
 
-  <div class="row">
-    <div><b><span class="dot" id="phoneDot"></span>Headset</b><span id="phoneText">Waiting for the headset… open PC Screen from its Home or Dock.</span></div>
-  </div>
+    <div class="row">
+      <div><b><span class="dot" id="phoneDot"></span>VR Headset</b><span id="phoneText">Waiting for headset… it auto-opens PC Screen when you share.</span></div>
+    </div>
 
-  <video id="preview" muted playsinline autoplay></video>
-  <p class="note">Tick <b>"Also share system audio"</b> in the share dialog to hear the PC in the headset.
-    Netflix, Prime Video and other DRM sites appear <b>black</b> when shared: that's their copy protection, YouTube and most sites work.</p>
-  <div id="log"></div>
-</main>
+    <div class="qr-card">
+      <div id="qrBox" title="Scan with your phone camera to open VR-X over Wi-Fi"></div>
+      <div class="qr-info">
+        <b>Wireless Connect (5 GHz Wi-Fi / Hotspot)</b>
+        <select id="wifiIpSel" style="max-width:100%;"></select>
+        <div class="qr-url" id="wifiUrl">Detecting local IP…</div>
+        <div class="qr-actions">
+          <button id="copyWifiUrl" class="ghost" type="button">Copy URL</button>
+          <button id="refreshWifi" class="ghost" type="button">Refresh</button>
+        </div>
+        <div class="qr-tip">Scan with your phone camera (no USB). First time: tap <b>Advanced → Proceed</b> in Chrome.</div>
+      </div>
+    </div>
+
+    <video id="preview" muted playsinline autoplay></video>
+    <p class="note">Use <b>http://localhost:8080/desktop.html</b> on this laptop. Run <b>setup-wireless-firewall.bat</b> once for Wi-Fi. DRM sites (Netflix/Prime) show <b>black</b> when captured; YouTube and normal apps work.</p>
+    <div id="log"></div>
+  </section>
+
+  <!-- Right Panel: Normal View on Laptop -->
+  <section class="panel">
+    <div class="live-head">
+      <div>
+        <h2><span class="dot" id="normalDot"></span>Normal View (VR Headset Live)</h2>
+        <p class="sub" id="normalSub">OFF — zero video processing on your phone for maximum VR FPS.</p>
+      </div>
+      <div class="live-actions">
+        <label class="nv-toggle" title="Turn Normal View video streaming ON or OFF">
+          <span id="normalLabel">Normal View</span>
+          <span class="switch"><input type="checkbox" id="normalSwitch"><i></i></span>
+        </label>
+        <button id="fsNormal" class="ghost" type="button" disabled>Fullscreen</button>
+        <a class="btn ghost" href="/live.html" target="_blank" rel="noopener">Pop out ↗</a>
+      </div>
+    </div>
+    <div class="live-wrap" id="liveWrap">
+      <div id="liveOffMsg">
+        <b>Normal View is OFF</b>
+        Phone live-view capture and video encoding are completely stopped to keep your VR FPS as high as possible. Turn the switch ON whenever you want to watch or record.
+      </div>
+      <iframe id="liveFrame" class="off" src="about:blank" allow="autoplay; fullscreen" allowfullscreen></iframe>
+    </div>
+  </section>
+</div>
 <script type="module" src="desktop.js"></script>
 </body>
 </html>

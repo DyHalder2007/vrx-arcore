@@ -258,6 +258,7 @@ export function createMusic(ctx) {
   }
 
   const api = {
+    group: win.group,
     get isOpen() { return presence.open; },
     open() { refresh(); placeInFront(ctx, win.group, 1.45, { yaw: -0.35, y: -0.1 }); presence.show(); if (!engine || !engine.playing) play(); },
     close() { presence.hide(); },

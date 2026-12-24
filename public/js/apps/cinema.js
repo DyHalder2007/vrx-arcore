@@ -1,20 +1,20 @@
-// Cinema: a huge curved screen in the distance. Lights dim around you while it is open.
+// Cinema: a curved video panel with its playback controls merged into one movable window.
 // Plays a playlist of real nature films (media/nature, Wikimedia Commons, CC licences), and the
 // video picked on the start screen first if there is one. Each film plays into the next.
 import * as THREE from 'three';
-import { makeWindow, iconButton, pillButton, placeInFront, Presence, font, fitText } from '../ui.js';
+import { makeWindow, registerCurvedPanel, iconButton, pillButton, placeInFront, Presence, font, fitText } from '../ui.js';
 
 const SIZES = [
-  { name: 'Medium', r: 6, w: 4.2 },
-  { name: 'Large', r: 7, w: 6.4 },
-  { name: 'IMAX', r: 7.5, w: 9.6 },
+  { name: 'Medium', w: 1.85, d: 1.9 },
+  { name: 'Large',  w: 2.65, d: 2.3 },
+  { name: 'IMAX',   w: 4.00, d: 3.1 },
 ];
 
 const SCREEN_FRAG = /* glsl */`
 uniform float uTime; uniform sampler2D uVideo; uniform float uHasVideo; uniform float uFade; uniform float uAspect;
 varying vec2 vUv;
 void main(){
-  vec2 uv = vec2(1.0 - vUv.x, vUv.y);
+  vec2 uv = vUv;
   vec3 col;
   if (uHasVideo > 0.5) {
     // letterbox: keep the film's own shape on the 16:9 screen
@@ -30,13 +30,14 @@ void main(){
   }
   float e = min(min(uv.x, 1.0 - uv.x) * 16.0 / 9.0, min(uv.y, 1.0 - uv.y));
   col *= smoothstep(0.0, 0.012, e);
-  gl_FragColor = vec4(col * uFade, 1.0);
+  gl_FragColor = vec4(col * uFade, uFade);
 }`;
 
 export function createCinema(ctx) {
   const group = new THREE.Group();
   ctx.world.add(group);
-  let sizeIdx = 1;
+  const presence = new Presence(group);
+  let sizeIdx = 0;
   let lights = true; // lights dimmed?
   let open = false;
   let fade = 0;
@@ -45,23 +46,13 @@ export function createCinema(ctx) {
     uTime: { value: 0 }, uVideo: { value: null }, uHasVideo: { value: 0 }, uFade: { value: 0 }, uAspect: { value: 16 / 9 },
   };
   const mat = new THREE.ShaderMaterial({
-    uniforms, side: THREE.BackSide,
+    uniforms, transparent: true,
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: SCREEN_FRAG,
   });
-  const screen = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 32, 1), mat);
   group.add(screen);
-
-  function buildScreen() {
-    const s = SIZES[sizeIdx];
-    const theta = s.w / s.r;
-    const h = s.w * 9 / 16;
-    screen.geometry.dispose();
-    screen.geometry = new THREE.CylinderGeometry(s.r, s.r, h, 64, 1, true, Math.PI - theta / 2, theta);
-    screen.position.y = h * 0.12;
-  }
-  buildScreen();
-  group.visible = false;
+  ctx.gaze.add(screen, { noSnap: true, dwell: false, onSelect: () => togglePlay() });
 
   // ---- the playlist ----
   let nature = [];       // [{ id, name, file, author, license, source }]
@@ -122,7 +113,9 @@ export function createCinema(ctx) {
       v.removeEventListener('ended', userEnded);
       v.addEventListener('ended', userEnded);
       v.currentTime = 0;
-      if (v.videoWidth) uniforms.uAspect.value = v.videoWidth / v.videoHeight;
+      const syncAspect = () => { if (current && current.user && v.videoWidth) uniforms.uAspect.value = v.videoWidth / v.videoHeight; };
+      if (v.videoWidth) syncAspect();
+      else v.addEventListener('loadedmetadata', syncAspect, { once: true });
     } else {
       film.src = current.file;
       film.load();
@@ -140,21 +133,22 @@ export function createCinema(ctx) {
     return current && current.name;
   }
 
-  // ---- control bar ----
+  // ---- merged control bar (mounted directly below the video screen inside `group`) ----
   const bar = makeWindow(ctx, {
-    w: 0.74, h: 0.16,
+    w: 0.88, h: 0.16,
+    dragTarget: group,
     onClose: () => api.close(),
     draw: (c, W, H, u) => {
       const list = playlist();
       const title = current ? current.name : natureLoad && !nature.length && !ctx.video ? 'No films found' : 'Loading…';
       c.fillStyle = '#fff';
       c.textBaseline = 'middle';
-      c.font = font(700, fitText(c, title, 700, 2.4 * u, W * 0.5));
+      c.font = font(700, fitText(c, title, 700, 2.4 * u, W * 0.48));
       c.fillText(title, 3.5 * u, H * 0.34);
       const sub = !current ? 'Nature films' : current.user ? 'Your video'
         : `${current.author} · ${current.license}`;
       c.fillStyle = 'rgba(255,255,255,0.55)';
-      c.font = font(500, fitText(c, sub, 500, 1.5 * u, W * 0.5));
+      c.font = font(500, fitText(c, sub, 500, 1.5 * u, W * 0.48));
       c.fillText(sub, 3.5 * u, H * 0.62);
       if (list.length > 1) {
         c.fillStyle = 'rgba(255,255,255,0.35)';
@@ -163,21 +157,35 @@ export function createCinema(ctx) {
       }
     },
   });
-  ctx.world.add(bar.group);
-  const barPresence = new Presence(bar.group);
+  group.add(bar.group);
+  registerCurvedPanel(group, { meshes: [screen], childGroups: [], radiusScale: 1.35 });
 
+  const importBtn = iconButton(ctx, { size: 0.058, icon: 'plus', color: '#30d158', onSelect: () => { if (ctx.importMobileVideo) ctx.importMobileVideo(); } });
   const prevBtn = iconButton(ctx, { size: 0.055, icon: 'back', onSelect: () => step(-1) });
   const playBtn = iconButton(ctx, { size: 0.065, icon: 'playpause', onSelect: () => togglePlay() });
   const nextBtn = iconButton(ctx, { size: 0.055, icon: 'back', onSelect: () => step(1) });
   nextBtn.rotation.z = Math.PI;
   const lightBtn = iconButton(ctx, { size: 0.055, icon: 'bulb', onSelect: () => { lights = !lights; ctx.toast(lights ? 'Lights dimmed' : 'Lights up'); } });
-  const sizeBtn = pillButton(ctx, { w: 0.12, h: 0.055, label: () => SIZES[sizeIdx].name, onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; buildScreen(); sizeBtn.userData.redraw(); } });
-  prevBtn.position.set(0.035, 0, 0);
-  playBtn.position.set(0.1, 0, 0);
-  nextBtn.position.set(0.165, 0, 0);
-  lightBtn.position.set(0.225, 0, 0);
-  sizeBtn.position.set(0.32, 0, 0);
-  bar.content.add(prevBtn, playBtn, nextBtn, lightBtn, sizeBtn);
+  const sizeBtn = pillButton(ctx, { w: 0.115, h: 0.055, label: () => SIZES[sizeIdx].name, onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; buildScreen(); sizeBtn.userData.redraw(); } });
+  importBtn.position.set(0.015, 0, 0);
+  prevBtn.position.set(0.082, 0, 0);
+  playBtn.position.set(0.148, 0, 0);
+  nextBtn.position.set(0.214, 0, 0);
+  lightBtn.position.set(0.276, 0, 0);
+  sizeBtn.position.set(0.368, 0, 0);
+  bar.content.add(importBtn, prevBtn, playBtn, nextBtn, lightBtn, sizeBtn);
+
+  function buildScreen() {
+    const s = SIZES[sizeIdx];
+    const h = s.w * 9 / 16;
+    screen.geometry.dispose();
+    screen.geometry = new THREE.PlaneGeometry(s.w, h, 32, 1);
+    const barScale = Math.max(1, s.w / 1.85);
+    bar.group.scale.setScalar(barScale);
+    bar.group.position.set(0, -h / 2 - 0.11 * barScale - 0.04, 0.04);
+    if (group.userData.refreshCurve) group.userData.refreshCurve();
+  }
+  buildScreen();
 
   function togglePlay() {
     const v = el();
@@ -186,17 +194,16 @@ export function createCinema(ctx) {
   }
 
   const api = {
+    group,
     get isOpen() { return open; },
     get current() { return current; },
     get media() { return el(); },
     open() {
-      placeInFront(ctx, group, 0, { y: 0 });
-      placeInFront(ctx, bar.group, 1.3, { y: -0.5 });
-      bar.group.rotation.x = 0;
-      group.visible = true;
+      if (!open) placeInFront(ctx, group, SIZES[sizeIdx].d, { y: 0.06 });
+      buildScreen();
       open = true;
       lights = true;
-      barPresence.show();
+      presence.show();
       ctx.sound.whoosh();
       bar.redraw();
       // resume where you were; the picked video comes first when there is one
@@ -208,18 +215,23 @@ export function createCinema(ctx) {
     },
     close() {
       open = false;
-      barPresence.hide();
+      presence.hide();
       const v = el();
       if (v) v.pause();
     },
     next: () => step(1),
     previous: () => step(-1),
+    playImported() {
+      if (!ctx.video) return;
+      select(0);
+      ctx.toast(`🎬 Playing: ${ctx.videoName || 'Your video'}`, 2200);
+    },
     // called on any tap: lets iOS start sound after the first tap
     unlockSound() { const v = el(); if (open && v && v.muted) { v.muted = false; v.play().catch(() => {}); } },
     update(t, dt) {
-      barPresence.update(dt);
+      presence.update(dt);
       fade += ((open ? 1 : 0) - fade) * Math.min(1, dt * 3);
-      if (!open && fade < 0.01) { fade = 0; group.visible = false; }
+      if (!open && fade < 0.01) fade = 0;
       uniforms.uFade.value = fade;
       uniforms.uTime.value = t;
       ctx.setDim(open && lights ? 0.8 * fade : 0, 'cinema');

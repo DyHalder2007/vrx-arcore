@@ -161,6 +161,7 @@ export function createPlanets(ctx) {
   group.add(makeOrnament(ctx, group, { y: -0.36, onClose: () => api.close() }));
 
   const api = {
+    group,
     get isOpen() { return presence.open; },
     open() { placeInFront(ctx, group, 1.45, { y: -0.12 }); presence.show(); ctx.sound.whoosh(); },
     close() { presence.hide(); },

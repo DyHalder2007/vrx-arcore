@@ -230,6 +230,26 @@ export class Jarvis {
     this.shownReply = 0;
     this.setState('speaking');
     this.show();
+    // Optional laptop-side TTS routing for Bluetooth earbuds paired directly to the PC.
+    if (this.ctx.settings.pcAudio && text) {
+      this.ctx.sound.duck(true);
+      clearTimeout(this.speakGuard);
+      this.speakGuard = setTimeout(() => { if (this.state === 'speaking') this.afterSpeak(then); }, 4000 + text.length * 95);
+      fetch('/pc/speak', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      }).then((r) => {
+        if (!r.ok) throw new Error('pc speak unavailable');
+        this.afterSpeak(then);
+      }).catch(() => {
+        if (this.state === 'speaking' && this.reply === text) this.speakLocal(text, then);
+      });
+      return;
+    }
+    this.speakLocal(text, then);
+  }
+
+  speakLocal(text, then) {
     // The mic must be off while the phone talks: iOS otherwise plays speech quietly through
     // the earpiece, and JARVIS would hear himself.
     this.stopListening();

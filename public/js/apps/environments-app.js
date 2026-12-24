@@ -126,6 +126,7 @@ export function createEnvironmentsApp(ctx) {
 
   let sig = '';
   const api = {
+    group: win.group,
     get isOpen() { return presence.open; },
     open() { placeInFront(ctx, win.group, 1.55); presence.show(); },
     close() { presence.hide(); },
