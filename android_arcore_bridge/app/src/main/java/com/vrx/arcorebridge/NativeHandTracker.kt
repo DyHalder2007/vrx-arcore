@@ -3,9 +3,11 @@ package com.vrx.arcorebridge
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.Image
+import android.util.Log
 import android.view.Surface
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.Locale
@@ -14,12 +16,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Runs Google MediaPipe HandLandmarker natively on a background thread using ARCore's
- * low-res CPU camera frames, pushing 21-point landmarks into VR-X's hands.js without
- * stalling the 60 FPS OpenGL / WebGL render loop.
+ * CPU camera frames, pushing 21-point landmarks into VR-X's hands.js without stalling
+ * the 60 FPS OpenGL / WebGL render loop.
  */
 class NativeHandTracker(
     private val context: Context,
-    private val onHandsJs: (String) -> Unit
+    private val onHandsJs: (String) -> Unit,
+    private val onError: (String) -> Unit = {}
 ) {
     @Volatile
     var enabled: Boolean = true
@@ -38,18 +41,22 @@ class NativeHandTracker(
             try {
                 val base = BaseOptions.builder()
                     .setModelAssetPath("hand_landmarker.task")
+                    .setDelegate(Delegate.CPU)
                     .build()
                 val options = HandLandmarker.HandLandmarkerOptions.builder()
                     .setBaseOptions(base)
                     .setRunningMode(RunningMode.VIDEO)
                     .setNumHands(2)
-                    .setMinHandDetectionConfidence(0.40f)
-                    .setMinHandPresenceConfidence(0.40f)
-                    .setMinTrackingConfidence(0.35f)
+                    .setMinHandDetectionConfidence(0.30f)
+                    .setMinHandPresenceConfidence(0.30f)
+                    .setMinTrackingConfidence(0.25f)
                     .build()
                 landmarker = HandLandmarker.createFromOptions(context, options)
-            } catch (_: Throwable) {
+                Log.i("VRXHands", "MediaPipe HandLandmarker initialized (CPU)")
+            } catch (t: Throwable) {
                 landmarker = null
+                Log.e("VRXHands", "Failed to init HandLandmarker", t)
+                onError("Hand tracker init failed: ${t.message}")
             }
         }
     }
@@ -61,7 +68,7 @@ class NativeHandTracker(
     }
 
     /**
-     * Copies a downscaled (~192px wide) RGB bitmap from ARCore's YUV_420_888 Image immediately
+     * Copies an upright, downscaled (~256-320px wide) RGB bitmap from ARCore's YUV_420_888 Image
      * so the Image can be closed on the GL thread right away, then runs MediaPipe asynchronously.
      */
     fun submitImage(image: Image, displayRotation: Int, nowMs: Long) {
@@ -70,7 +77,7 @@ class NativeHandTracker(
         try {
             val w = image.width
             val h = image.height
-            val step = (w / 192).coerceAtLeast(1)
+            val step = (w / 256).coerceAtLeast(1)
             val dw = (w / step).coerceAtLeast(1)
             val dh = (h / step).coerceAtLeast(1)
             val needed = dw * dh
@@ -86,6 +93,9 @@ class NativeHandTracker(
             val yBuf = yPlane.buffer
             val uBuf = uPlane.buffer
             val vBuf = vPlane.buffer
+            val yLimit = yBuf.limit() - 1
+            val uLimit = uBuf.limit() - 1
+            val vLimit = vBuf.limit() - 1
             val yRowStride = yPlane.rowStride
             val yPixStride = yPlane.pixelStride
             val uRowStride = uPlane.rowStride
@@ -93,18 +103,25 @@ class NativeHandTracker(
             val vRowStride = vPlane.rowStride
             val vPixStride = vPlane.pixelStride
 
+            // Flip pixels 180 deg during copy when phone is in reverse landscape so MediaPipe sees upright hands
+            val flip180 = (displayRotation == Surface.ROTATION_270)
+
             var idx = 0
             for (dy in 0 until dh) {
-                val sy = dy * step
+                val sy = (if (flip180) (h - 1 - dy * step) else (dy * step)).coerceIn(0, h - 1)
                 val yRow = sy * yRowStride
                 val uvRowU = (sy shr 1) * uRowStride
                 val uvRowV = (sy shr 1) * vRowStride
                 for (dx in 0 until dw) {
-                    val sx = dx * step
-                    val yVal = (yBuf.get(yRow + sx * yPixStride).toInt() and 0xFF) - 16
+                    val sx = (if (flip180) (w - 1 - dx * step) else (dx * step)).coerceIn(0, w - 1)
+                    val yIdx = (yRow + sx * yPixStride).coerceIn(0, yLimit)
                     val uvCol = sx shr 1
-                    val uVal = (uBuf.get(uvRowU + uvCol * uPixStride).toInt() and 0xFF) - 128
-                    val vVal = (vBuf.get(uvRowV + uvCol * vPixStride).toInt() and 0xFF) - 128
+                    val uIdx = (uvRowU + uvCol * uPixStride).coerceIn(0, uLimit)
+                    val vIdx = (uvRowV + uvCol * vPixStride).coerceIn(0, vLimit)
+
+                    val yVal = (yBuf.get(yIdx).toInt() and 0xFF) - 16
+                    val uVal = (uBuf.get(uIdx).toInt() and 0xFF) - 128
+                    val vVal = (vBuf.get(vIdx).toInt() and 0xFF) - 128
 
                     val y1192 = 1192 * (if (yVal < 0) 0 else yVal)
                     var r = (y1192 + 1634 * vVal) shr 10
@@ -119,7 +136,6 @@ class NativeHandTracker(
 
             val bmp = workBitmap ?: run { busy.set(false); return }
             bmp.setPixels(rgbPixels, 0, dw, 0, 0, dw, dh)
-            val flip180 = (displayRotation == Surface.ROTATION_270)
 
             executor.execute {
                 try {
@@ -149,21 +165,20 @@ class NativeHandTracker(
                         for (j in pts.indices) {
                             if (j > 0) sb.append(',')
                             val p = pts[j]
-                            val lx = if (flip180) 1f - p.x() else p.x()
-                            val ly = if (flip180) 1f - p.y() else p.y()
-                            sb.append(String.format(Locale.US, "[%.4f,%.4f,%.4f]", lx, ly, p.z()))
+                            sb.append(String.format(Locale.US, "[%.4f,%.4f,%.4f]", p.x(), p.y(), p.z()))
                         }
                         sb.append("]}")
                     }
                     sb.append("]);")
                     onHandsJs(sb.toString())
-                } catch (_: Throwable) {
-                    // Ignore transient detection errors
+                } catch (t: Throwable) {
+                    Log.w("VRXHands", "detectForVideo error: ${t.message}")
                 } finally {
                     busy.set(false)
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w("VRXHands", "submitImage error: ${t.message}")
             busy.set(false)
         }
     }

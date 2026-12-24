@@ -382,6 +382,9 @@ function enterVR() {
   renderer.setAnimationLoop(loop);
   cast.start();
   hands.setEnabled(settings.hands);
+  if (ARCORE_MODE && window.VRXNative && typeof window.VRXNative.setHandsEnabled === 'function') {
+    try { window.VRXNative.setHandsEnabled(settings.hands); } catch (_) {}
+  }
   tracker.setEnabled(settings.tracker);
   ctx.jarvis.wakeUp();
   bootAt = performance.now() + 900;
@@ -1027,6 +1030,12 @@ function initThree() {
     importMobileVideo: () => {
       sound.tick();
       cinemaVideoInput.value = '';
+      if (ARCORE_MODE) {
+        try {
+          cinemaVideoInput.click();
+          return;
+        } catch (_) {}
+      }
       const hasGesture = !!(navigator.userActivation && navigator.userActivation.isActive);
       if (hasGesture) {
         try {

@@ -2,8 +2,11 @@ package com.vrx.arcorebridge
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.net.http.SslError
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -13,6 +16,7 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -21,6 +25,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -46,11 +51,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var session: Session? = null
     private var installRequested = false
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var userCameraEnabled = true
     @Volatile private var userHandsEnabled = true
 
     private val defaultUrl: String
         get() = "http" + "://127.0.0.1:8080/?arcore=1"
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = filePathCallback
+        filePathCallback = null
+        if (cb == null) return@registerForActivityResult
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val clip = data?.clipData
+            val uris = when {
+                clip != null && clip.itemCount > 0 -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                data?.data != null -> arrayOf(data.data!!)
+                else -> null
+            }
+            cb.onReceiveValue(uris)
+        } else {
+            cb.onReceiveValue(null)
+        }
+    }
 
     inner class NativeBridge {
         @JavascriptInterface
@@ -100,9 +126,11 @@ class MainActivity : AppCompatActivity() {
 
         val root = FrameLayout(this)
 
-        handTracker = NativeHandTracker(this) { js ->
-            webView.post { webView.evaluateJavascript(js, null) }
-        }
+        handTracker = NativeHandTracker(
+            context = this,
+            onHandsJs = { js -> webView.post { webView.evaluateJavascript(js, null) } },
+            onError = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
+        )
 
         // 1. Native ARCore stereo passthrough layer (bottom)
         renderer = StereoPassthroughRenderer(this, { session }, handTracker) { js ->
@@ -127,6 +155,8 @@ class MainActivity : AppCompatActivity() {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                allowFileAccess = true
+                allowContentAccess = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
@@ -141,6 +171,28 @@ class MainActivity : AppCompatActivity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest?) {
                     request?.grant(request.resources)
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    callback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = callback
+                    return try {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            val accept = fileChooserParams?.acceptTypes?.firstOrNull { it.isNotBlank() }
+                            type = accept ?: "video/*"
+                        }
+                        fileChooserLauncher.launch(Intent.createChooser(intent, "Select Video"))
+                        true
+                    } catch (_: Exception) {
+                        filePathCallback?.onReceiveValue(null)
+                        filePathCallback = null
+                        false
+                    }
                 }
             }
         }
@@ -260,6 +312,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
         handTracker.close()
         session?.close()
         session = null
