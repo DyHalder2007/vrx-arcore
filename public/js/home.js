@@ -231,7 +231,6 @@ export function createDock(ctx) {
     const text = `${live}${timeStr()}   ·   ${bgText}${dimText}${batText}${trkText}${fpsText}${micText}`;
     if (text === lastStatus) return;
     lastStatus = text;
-    redrawAll();
     status.userData.redraw((c, W, H) => {
       c.textAlign = 'center';
       c.textBaseline = 'middle';

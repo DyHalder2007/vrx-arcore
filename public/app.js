@@ -1152,33 +1152,38 @@ function loop(now) {
   // Eye viewports: each picture is centred on a lens, the two centres one lens distance apart.
   const eyeW = Math.round(Math.min(W / 2, settings.lens * PX_PER_MM));
   const eyeAspect = eyeW / H;
-  cast.setLayout({ x: (W / 2 - eyeW) / W, w: eyeW / W });
+  if (liveViewers > 0) cast.setLayout({ x: (W / 2 - eyeW) / W, w: eyeW / W });
 
   // Camera picture fills `scale` of each eye, cropped to the eye's shape. The virtual
   // camera's FOV matches it so virtual things stay locked to the room.
-  const vw = els.video.videoWidth || 4;
-  const vh = els.video.videoHeight || 3;
-  const vAspect = vw / vh;
-  let rx = 1;
-  let ry = 1;
-  if (vAspect > eyeAspect) rx = eyeAspect / vAspect; else ry = vAspect / eyeAspect;
   const scale = settings[sizeKey()] / 100;
-  bgMesh.scale.set(scale, scale, 1);
-  if (ARCORE_MODE && window.VRXNative && typeof window.VRXNative.setCameraLayout === 'function') {
-    const eyeFrac = eyeW / Math.max(1, W);
-    if (Math.abs(scale - arcoreState.lastScale) > 1e-3 || Math.abs(eyeFrac - arcoreState.lastEyeFrac) > 1e-3) {
-      arcoreState.lastScale = scale;
-      arcoreState.lastEyeFrac = eyeFrac;
-      try { window.VRXNative.setCameraLayout(scale, eyeFrac); } catch (_) {}
-    }
-  }
+  let vAspect = eyeAspect;
+  let tanHalfV = 0.6;
+  let ry = 1;
   const bu = bgMesh.material.uniforms;
-  bu.uRepeat.value.set(rx, ry);
-  bu.uOffset.value.set((1 - rx) / 2, (1 - ry) / 2);
+  if (ARCORE_MODE) {
+    if (window.VRXNative && typeof window.VRXNative.setCameraLayout === 'function') {
+      const eyeFrac = eyeW / Math.max(1, W);
+      if (Math.abs(scale - arcoreState.lastScale) > 1e-3 || Math.abs(eyeFrac - arcoreState.lastEyeFrac) > 1e-3) {
+        arcoreState.lastScale = scale;
+        arcoreState.lastEyeFrac = eyeFrac;
+        try { window.VRXNative.setCameraLayout(scale, eyeFrac); } catch (_) {}
+      }
+    }
+  } else {
+    const vw = els.video.videoWidth || 4;
+    const vh = els.video.videoHeight || 3;
+    vAspect = vw / vh;
+    let rx = 1;
+    if (vAspect > eyeAspect) rx = eyeAspect / vAspect; else ry = vAspect / eyeAspect;
+    bgMesh.scale.set(scale, scale, 1);
+    bu.uRepeat.value.set(rx, ry);
+    bu.uOffset.value.set((1 - rx) / 2, (1 - ry) / 2);
+    const camFov = CAM_FOV[activeCam] * settings.fovAdj / 100;
+    const tanLong = Math.tan((camFov / 2) * D2R);
+    tanHalfV = vw >= vh ? tanLong * (vh / vw) : tanLong;
+  }
 
-  const camFov = CAM_FOV[activeCam] * settings.fovAdj / 100;
-  const tanLong = Math.tan((camFov / 2) * D2R);
-  const tanHalfV = vw >= vh ? tanLong * (vh / vw) : tanLong;
   const arcoreFov = arcoreState.fovY * (settings.fovAdj / 100);
   const nextFov = (ARCORE_MODE && arcoreState.fovY > 15)
     ? clamp(2 * Math.atan(Math.tan((arcoreFov / 2) * D2R) / Math.max(0.25, scale)) / D2R, 20, 130)
@@ -1222,10 +1227,12 @@ function loop(now) {
   _wq.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, anchorYaw); // environment frame: never follows you
   if (immersion.value > 0.001) env.update(t, dt, _wq);
 
-  bu.uPortal.value.copy(portalLocal).applyQuaternion(_wq);
-  bu.uRadius.value = portalRadius(immersion.value);
-  _camRot.setFromMatrix4(camera.matrixWorld);
-  bu.uCamRot.value.copy(_camRot);
+  if (!ARCORE_MODE) {
+    bu.uPortal.value.copy(portalLocal).applyQuaternion(_wq);
+    bu.uRadius.value = portalRadius(immersion.value);
+    _camRot.setFromMatrix4(camera.matrixWorld);
+    bu.uCamRot.value.copy(_camRot);
+  }
 
   // Draw: clear, then left eye, then right eye.
   const clearAlpha = (ARCORE_MODE && cameraEnabled) ? 0 : 1;

@@ -883,8 +883,10 @@ export function registerCurvedPanel(group, { meshes = [], childGroups = [], radi
   return entry;
 }
 
+let _curveFrame = 0;
 export function updateAllPanelCurves(ctx) {
   if (!_curvedPanels.size || !ctx || !ctx.camera) return;
+  if (++_curveFrame % 6 !== 0) return;
   ctx.camera.getWorldPosition(_cpCam);
   for (const e of _curvedPanels) {
     const g = e.group;
@@ -893,7 +895,7 @@ export function updateAllPanelCurves(ctx) {
     const d = Math.max(0.55, _cpObj.distanceTo(_cpCam));
     const sc = Math.max(0.25, g.scale.x || 1);
     const R = clamp((d * e.radiusScale) / sc, 0.9, 8.0);
-    if (Math.abs(R - e.lastR) < 0.025) continue;
+    if (Math.abs(R - e.lastR) < 0.08) continue;
     e.lastR = R;
     for (const m of e.meshes) applyPlaneCurve(m, R);
     for (const cg of e.childGroups) {

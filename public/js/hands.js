@@ -19,7 +19,7 @@ const TIP_JOINTS = new Set([4, 8, 12, 16, 20]);
 
 // One-Euro filter: rock-steady when hovering, instant when sweeping fast.
 class OneEuro {
-  constructor(minCutoff = 3.0, beta = 1.4, dCutoff = 2.5) {
+  constructor(minCutoff = 1.6, beta = 2.2, dCutoff = 1.8) {
     Object.assign(this, { minCutoff, beta, dCutoff, x: null, dx: 0 });
   }
   static alpha(cutoff, dt) { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); }
@@ -247,18 +247,18 @@ export class Hands {
       h.fx.reset(); h.fy.reset(); h.vx = 0; h.vy = 0; h.pinchFreezeUntil = 0;
       h.halfX = h.halfTargetX; h.halfY = h.halfTargetY;
     }
-    // Calm down while pinching or pre-pinching, ultra-responsive when moving.
+    // Calm down while pinching or pre-pinching, smooth and responsive when moving.
     const calm = h.pinching || pinchRatio < 0.44;
-    h.fx.minCutoff = h.fy.minCutoff = h.pinching ? 0.85 : (pinchRatio < 0.44 ? 1.5 : 3.0);
+    h.fx.minCutoff = h.fy.minCutoff = h.pinching ? 0.65 : (pinchRatio < 0.44 ? 1.15 : 1.8);
     if (now >= h.pinchFreezeUntil || !h.target) {
       const fx = h.fx.filter(mx, dt);
       const fy = h.fy.filter(my, dt);
-      // Dynamic latency-matched motion prediction cancels measured camera+worker pipeline delay
-      const lead = calm ? 0 : Math.min(0.042, Math.max(0.016, this.latencyMs * 0.00075));
+      // Dynamic latency-matched motion prediction cancels measured camera+tracker pipeline delay
+      const lead = calm ? 0 : Math.min(0.038, Math.max(0.014, this.latencyMs * 0.0007));
       h.vx = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fx.dx));
       h.vy = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fy.dx));
-      const px = Math.min(1, Math.max(0, fx + Math.max(-0.04, Math.min(0.04, h.vx * lead))));
-      const py = Math.min(1, Math.max(0, fy + Math.max(-0.04, Math.min(0.04, h.vy * lead))));
+      const px = Math.min(1, Math.max(0, fx + Math.max(-0.035, Math.min(0.035, h.vx * lead))));
+      const py = Math.min(1, Math.max(0, fy + Math.max(-0.035, Math.min(0.035, h.vy * lead))));
       if (!h.target || Math.hypot(px - h.target.x, py - h.target.y) > DEADZONE) {
         h.target = { x: px, y: py };
       }
@@ -327,17 +327,17 @@ export class Hands {
     for (const h of this.list) {
       if (h.active && now - h.lastSeen > LOST_MS) this.lose(h);
       if (h.active && h.target) {
-        // Inter-frame velocity extrapolation keeps the cursor moving smoothly at full 60+ FPS between detections.
-        const age = Math.min(0.032, Math.max(0, (now - h.lastSeen) / 1000));
-        const ex = Math.min(1, Math.max(0, h.target.x + h.vx * age * 0.55));
-        const ey = Math.min(1, Math.max(0, h.target.y + h.vy * age * 0.55));
+        // Inter-frame velocity extrapolation keeps the cursor gliding smoothly at 60 FPS between detections.
+        const age = Math.min(0.045, Math.max(0, (now - h.lastSeen) / 1000));
+        const ex = Math.min(1, Math.max(0, h.target.x + h.vx * age * 0.6));
+        const ey = Math.min(1, Math.max(0, h.target.y + h.vy * age * 0.6));
         const dist = Math.hypot(ex - h.cursor.x, ey - h.cursor.y);
-        const rate = 68 + Math.min(1, dist / 0.04) * 52;
+        const rate = 26 + Math.min(1, dist / 0.05) * 34;
         h.cursor.x = damp(h.cursor.x, ex, rate, dt);
         h.cursor.y = damp(h.cursor.y, ey, rate, dt);
-        h.halfX = damp(h.halfX, h.halfTargetX, 42, dt);
-        h.halfY = damp(h.halfY, h.halfTargetY, 42, dt);
-        h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 26, dt);
+        h.halfX = damp(h.halfX, h.halfTargetX, 28, dt);
+        h.halfY = damp(h.halfY, h.halfTargetY, 28, dt);
+        h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 22, dt);
         this.toLocal(h.cursor.x, h.cursor.y, h.local).normalize();
         h.dir.copy(h.local).applyQuaternion(this.ctx.camera.quaternion);
       }
@@ -352,8 +352,8 @@ export class Hands {
     const mkMat = (color, opacity) => new THREE.MeshBasicMaterial({
       color, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
     });
-    const lineMat = mkMat(slot === 0 ? 0x9eeeff : 0x7dffcc, 0.82);
-    const tipMat = mkMat(slot === 0 ? 0xcff6ff : 0xc2ffe8, 0.75);
+    const lineMat = mkMat(0xd4d8de, 0.78);
+    const tipMat = mkMat(0xe6e9ee, 0.72);
     const line = new THREE.Mesh(new THREE.CylinderGeometry(0.0010, 0.0010, 1, 6, 1, true), lineMat);
     const tipA = new THREE.Mesh(new THREE.SphereGeometry(0.0020, 8, 6), tipMat);
     const tipB = new THREE.Mesh(new THREE.SphereGeometry(0.0020, 8, 6), tipMat);
@@ -394,19 +394,18 @@ export class Hands {
     } else {
       br.line.visible = false;
     }
-    const p = h.pinch;
-    if (h.slot === 0) br.lineMat.color.setRGB(0.62 - p * 0.32, 0.93 + p * 0.07, 1.0 - p * 0.28);
-    else br.lineMat.color.setRGB(0.49 - p * 0.25, 1.0, 0.80 - p * 0.25);
+    const g = 0.80 + h.pinch * 0.16;
+    br.lineMat.color.setRGB(g, g + 0.01, g + 0.02);
   }
 
-  // Glowing "hologram" hand: thin capsules for bones, small spheres for joints.
+  // Light-grey "hologram" hand: thin capsules for bones, small spheres for joints.
   // (WebGL lines are always 1 px wide: invisible on a 3× phone screen.)
   buildSkeleton(slot = 0) {
     const glass = (color, opacity) => new THREE.MeshBasicMaterial({
       color, transparent: true, opacity, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    const bones = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), glass(slot === 0 ? 0x3fc8ff : 0x36e6b0, 0.55), CONNECTIONS.length);
-    const joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8), glass(slot === 0 ? 0xbff4ff : 0xb8ffe6, 0.9), 21);
+    const bones = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1, true), glass(0xc8ccd2, 0.55), CONNECTIONS.length);
+    const joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8), glass(0xe2e5ea, 0.85), 21);
     for (const o of [bones, joints]) { o.frustumCulled = false; o.renderOrder = 9990; }
     const group = new THREE.Group();
     group.add(bones, joints);
@@ -424,7 +423,7 @@ export class Hands {
     for (let i = 0; i < 21; i++) {
       const s = sk.smooth[i];
       const q = h.pts[i];
-      for (let c = 0; c < 3; c++) s[c] = damp(s[c], q[c], 14, dt);
+      for (let c = 0; c < 3; c++) s[c] = damp(s[c], q[c], 18, dt);
       this.toLocal(s[0], s[1], sk.jp[i]).normalize().multiplyScalar(0.45 * (1 + s[2] * 1.2));
     }
     const m = _m;
@@ -446,7 +445,8 @@ export class Hands {
     }
     sk.bones.instanceMatrix.needsUpdate = true;
     sk.joints.instanceMatrix.needsUpdate = true;
-    sk.joints.material.color.setRGB(0.75 + 0.25 * h.pinch, 0.95, 1);
+    const g = 0.82 + 0.16 * h.pinch;
+    sk.joints.material.color.setRGB(g, g + 0.01, g + 0.02);
   }
 }
 

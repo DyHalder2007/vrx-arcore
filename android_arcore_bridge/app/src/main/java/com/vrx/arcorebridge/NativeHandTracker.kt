@@ -63,7 +63,7 @@ class NativeHandTracker(
 
     fun canAcceptFrame(nowMs: Long): Boolean {
         if (!enabled || landmarker == null || busy.get()) return false
-        val interval = if (hadHands) 45L else 70L // ~22 Hz active, ~14 Hz idle
+        val interval = if (hadHands) 36L else 75L // ~27 Hz active, ~13 Hz idle
         return nowMs - lastSubmitMs >= interval
     }
 
