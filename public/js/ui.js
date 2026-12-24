@@ -56,11 +56,11 @@ export function drawGlass(ctx, W, H, r, { tint = [30, 34, 48], alpha = 0.8, bord
 
 // Texture sharpness: max anisotropic filtering of this GPU (set once the renderer exists),
 // and a global multiplier on panel resolution.
-export const TEX = { aniso: 8, ppmScale: 1.5 };
+export const TEX = { aniso: 8, ppmScale: 1.75 };
 
 // A flat plane whose texture is drawn with the 2D canvas API.
 // draw(ctx, W, H, u): W/H in canvas pixels, u = canvas pixels per centimetre.
-export function canvasPlane(w, h, draw, { ppm = 800, opacity = 1 } = {}) {
+export function canvasPlane(w, h, draw, { ppm = 800, opacity = 1, segsX = 1 } = {}) {
   ppm *= TEX.ppmScale;
   const canvas = document.createElement('canvas');
   canvas.width = Math.min(4096, Math.max(4, Math.round(w * ppm)));
@@ -73,7 +73,7 @@ export function canvasPlane(w, h, draw, { ppm = 800, opacity = 1 } = {}) {
   const mat = new THREE.MeshBasicMaterial({
     map: tex, transparent: true, opacity, depthWrite: false, toneMapped: false,
   });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h, segsX, 1), mat);
   const u = ppm / 100;
   mesh.userData.redraw = (fn = draw) => {
     draw = fn;
@@ -103,14 +103,54 @@ export function setGroupOpacity(group, a) {
 // UI.dist brings every window a bit closer than its nominal distance: phone VR has few
 // pixels per degree, so text needs to cover more of your view to be crisp and readable.
 export const UI = { dist: 0.82 };
-export function placeInFront(ctx, obj, dist, { y = null, yaw = 0, followPitch = 0.6 } = {}) {
+const _placeCam = new THREE.Vector3();
+export function placeInFront(ctx, obj, dist, { y = null, yaw = 0, followPitch = 0.6, force = false } = {}) {
+  // Once a user manually places or adjusts a panel's distance, keep it pinned there permanently.
+  if (!force && obj && obj.userData && obj.userData.userPlaced) return;
   dist *= UI.dist;
   if (y !== null) y *= UI.dist;
   const f = ctx.headingDir();               // horizontal forward in world-group space
   const a = Math.atan2(f.x, f.z) + yaw;
   const pitch = ctx.headPitch();
-  obj.position.set(Math.sin(a) * dist, y !== null ? y : clamp(Math.tan(pitch) * dist * followPitch, -0.6, 0.5), Math.cos(a) * dist);
+  ctx.camera.getWorldPosition(_placeCam);
+  if (obj.parent) obj.parent.worldToLocal(_placeCam);
+  else ctx.world.worldToLocal(_placeCam);
+  obj.position.set(
+    _placeCam.x + Math.sin(a) * dist,
+    _placeCam.y + (y !== null ? y : clamp(Math.tan(pitch) * dist * followPitch, -0.6, 0.5)),
+    _placeCam.z + Math.cos(a) * dist
+  );
   obj.rotation.set(0, a + Math.PI, 0);
+}
+
+const _pinCam = new THREE.Vector3();
+const _pinObj = new THREE.Vector3();
+const _pinDir = new THREE.Vector3();
+
+// Lock a panel in fixed room space (ctx.scene) so turning your head or Follow mode never moves it.
+export function pinPanelInWorld(ctx, owner) {
+  if (!owner) return;
+  owner.userData.userPlaced = true;
+  if (ctx && ctx.scene && owner.parent && owner.parent !== ctx.scene) {
+    ctx.scene.attach(owner);
+  }
+}
+
+// Move a panel closer (delta < 0) or farther (delta > 0) along the camera -> panel ray.
+export function movePanelDepth(ctx, owner, delta) {
+  if (!ctx || !ctx.camera || !owner) return;
+  pinPanelInWorld(ctx, owner);
+  ctx.camera.getWorldPosition(_pinCam);
+  owner.getWorldPosition(_pinObj);
+  _pinDir.subVectors(_pinObj, _pinCam);
+  const curDist = _pinDir.length();
+  if (curDist < 0.01) _pinDir.set(0, 0, -1); else _pinDir.divideScalar(curDist);
+  const nextDist = clamp(curDist + delta, 0.55, 6.0);
+  _pinObj.copy(_pinCam).addScaledVector(_pinDir, nextDist);
+  if (owner.parent) owner.parent.worldToLocal(_pinObj);
+  owner.position.copy(_pinObj);
+  if (ctx.sound) ctx.sound.tick();
+  if (ctx.toast) ctx.toast(`${delta < 0 ? 'Near' : 'Far'} · ${nextDist.toFixed(2)} m`, 1100);
 }
 
 // ---------------------------------------------------------------------------
@@ -133,12 +173,12 @@ function isShown(o) {
 }
 const selectable = (o) => !!(o && o.userData.gaze && o.userData.gaze.onSelect);
 
-// Snap tuning (radians). Only hands are magnetic: they shake; your head doesn't need it.
+// Snap tuning (radians). Hand pull is 0 so the pointer reticle stays 100% coincided with the thumb-index midpoint.
 const SNAP = {
-  hand: { grab: 0.06, hold: 0.1 },
+  hand: { grab: 0.045, hold: 0.075, pull: 0 },
+  tracker: { grab: 0.014, hold: 0.022, pull: 0.14 },
   maxRadius: 0.2,          // only things smaller than this (m) are magnetic: buttons, icons, cards
-  pull: 0.6,               // how far the ring is drawn to a locked button's centre (rest follows your hand)
-  ease: 8,                 // how quickly the lock fades in / out (per second)
+  ease: 15,                // crisp snap-in and release (almost 2x faster)
 };
 
 class Pointer {
@@ -172,10 +212,12 @@ export class Gaze {
     this.DWELL = 1.0;
     this.drag = null;
     this.hand = null;          // set to a Hands instance: tracked hands become pointers
+    this.tracker = null;       // set to a Tracker instance (Stage 3 UDP 5005 6-DOF controller)
     this.usingHand = false;
     this.head = new Pointer('head', false);
     this.handPointers = [new Pointer('hand0', true), new Pointer('hand1', true)];
-    this.pointers = [this.head, ...this.handPointers];
+    this.trackerPointer = new Pointer('tracker', true);
+    this.pointers = [this.head, ...this.handPointers, this.trackerPointer];
     for (const p of this.pointers) {
       p.reticle = makeReticle();
       p.reticle.visible = false;
@@ -183,6 +225,8 @@ export class Gaze {
     }
     this.handsOff = false;     // a game uses the hands: they stop being pointers
     this.hideReticles = false; // a game hides the pointer rings
+    this.snapGrid = true;      // soft height & 15-deg angle snap when dragging windows
+    this.pinIntercept = null;  // optional wall-pin callback (dir) => bool when clicking empty space
     this.primary = this.head;  // the pointer that last acted (its hover/hit are exposed below)
   }
 
@@ -206,16 +250,54 @@ export class Gaze {
       return; // the other hand pinching while carrying = resize (handled in update)
     }
     this.primary = p;
-    const g = p.hovered && p.hovered.userData.gaze;
-    if (g && g.onPress) { p.pressed = p.hovered; g.onPress(p.hit); return; }
+    const m = this.resolveClickTarget(p);
+    const g = m && m.userData.gaze;
+    if (g && g.onPress) { p.pressed = m; g.onPress(p.hit); return; }
     if (g && g.onSelect) {
-      this.fire(p.hovered, p);
+      this.fire(m, p);
       if (this.drag) this.drag.byPinch = true;
+      return;
     }
+    if (this.pinIntercept && this.pinIntercept(p.dir)) {
+      p.fired = true;
+      this.sound.click();
+    }
+  }
+
+  resolveClickTarget(p) {
+    if (p.hovered && p.hovered.userData.gaze && (p.hovered.userData.gaze.onPress || p.hovered.userData.gaze.onSelect)) return p.hovered;
+    if (p.lastBtn && performance.now() - (p.lastBtnAt || 0) < 180 && this.targets.has(p.lastBtn) && selectable(p.lastBtn)) return p.lastBtn;
+    return p.hovered;
   }
 
   pinchUp(hand) {
     const p = hand ? this.pointerFor(hand) : this.primary;
+    if (p.pressed) { const m = p.pressed; p.pressed = null; m.userData.gaze.onRelease && m.userData.gaze.onRelease(p.hit); }
+    if (this.drag && this.drag.byPinch && this.drag.pointer === p) this.endDrag();
+  }
+
+  trackerDown() {
+    this.sound.unlock && this.sound.unlock();
+    const p = this.trackerPointer;
+    if (!p.active) return;
+    if (this.drag) { if (this.drag.pointer === p) this.endDrag(); return; }
+    this.primary = p;
+    const m = this.resolveClickTarget(p);
+    const g = m && m.userData.gaze;
+    if (g && g.onPress) { p.pressed = m; g.onPress(p.hit); return; }
+    if (g && g.onSelect) {
+      this.fire(m, p);
+      if (this.drag) this.drag.byPinch = true;
+      return;
+    }
+    if (this.pinIntercept && this.pinIntercept(p.dir)) {
+      p.fired = true;
+      this.sound.click();
+    }
+  }
+
+  trackerUp() {
+    const p = this.trackerPointer;
     if (p.pressed) { const m = p.pressed; p.pressed = null; m.userData.gaze.onRelease && m.userData.gaze.onRelease(p.hit); }
     if (this.drag && this.drag.byPinch && this.drag.pointer === p) this.endDrag();
   }
@@ -240,7 +322,26 @@ export class Gaze {
     const p = this.firing || this.primary;
     obj.getWorldPosition(_p);
     this.camera.getWorldPosition(_o);
-    this.drag = { obj, pointer: p, dist: Math.max(0.8, _p.distanceTo(_o)), offsetY, still: 0, onDrop, scale0: null };
+    this.drag = { mode: 'move', obj, pointer: p, dist: Math.max(0.55, _p.distanceTo(_o)), offsetY, still: 0, onDrop, scale0: null };
+    p.hovered = null;
+    p.locked = null;
+    this.sound.tick();
+  }
+
+  // Hold & slide right -> panel comes near; slide left -> panel goes far.
+  startDepthSlide(obj, { onDrop } = {}) {
+    const p = this.firing || this.primary;
+    obj.getWorldPosition(_p);
+    this.camera.getWorldPosition(_o);
+    const ray = _p.clone().sub(_o);
+    const dist0 = Math.max(0.55, ray.length());
+    if (ray.lengthSq() < 1e-6) ray.set(0, 0, -1); else ray.normalize();
+    const right = new THREE.Vector3(0, 1, 0).cross(ray.clone().negate());
+    if (right.lengthSq() < 1e-4) right.set(1, 0, 0); else right.normalize();
+    const startAngle = Math.atan2(p.dir.dot(right), Math.max(0.1, p.dir.dot(ray)));
+    this.drag = {
+      mode: 'depth', obj, pointer: p, ray, right, dist0, dist: dist0, startAngle, still: 0, onDrop, scale0: null,
+    };
     p.hovered = null;
     p.locked = null;
     this.sound.tick();
@@ -259,7 +360,13 @@ export class Gaze {
   select() {
     if (this.drag) { this.endDrag(); return true; }
     const p = this.primary.active ? this.primary : this.pointers.find((q) => q.active) || this.head;
-    if (selectable(p.hovered)) { this.fire(p.hovered, p); return true; }
+    const m = this.resolveClickTarget(p);
+    if (selectable(m)) { this.fire(m, p); return true; }
+    if (this.pinIntercept && this.pinIntercept(p.dir)) {
+      p.fired = true;
+      this.sound.click();
+      return true;
+    }
     return false;
   }
 
@@ -293,7 +400,7 @@ export class Gaze {
     const hits = this.ray.intersectObjects(list, false);
     const direct = hits[0] || null;
     const magnetic = p.isHand;
-    const tune = SNAP.hand;
+    const tune = p.id === 'tracker' ? SNAP.tracker : SNAP.hand;
     const angOf = (cd) => p.dir.angleTo(_v.copy(cd.c).sub(_o));
     const sizeOf = (cd) => Math.asin(Math.min(1, cd.r / Math.max(0.05, _v.copy(cd.c).sub(_o).length())));
     const inFront = (cd) => !direct || _v.copy(cd.c).sub(_o).length() <= direct.distance + 0.06;
@@ -335,8 +442,9 @@ export class Gaze {
     if (snapCd) p.pullC.copy(snapCd.c).sub(_o).normalize();
     p.pull = damp(p.pull, snapCd ? 1 : 0, SNAP.ease, dt);
     if (p.pull < 0.002) p.pull = 0;
-    _p.copy(p.dir).lerp(p.pullC, SNAP.pull * p.pull * p.pull * (3 - 2 * p.pull)).normalize();
-    p.aim.lerp(_p, Math.min(1, dt * (p.isHand ? 18 : 40))).normalize();
+    _p.copy(p.dir).lerp(p.pullC, tune.pull * p.pull * p.pull * (3 - 2 * p.pull)).normalize();
+    if (p.isHand) p.aim.copy(_p);
+    else p.aim.lerp(_p, Math.min(1, dt * 40)).normalize();
     return target;
   }
 
@@ -344,9 +452,10 @@ export class Gaze {
     const cam = this.camera;
     cam.getWorldPosition(_o);
 
-    // Which pointers are live: tracked hands, otherwise your head.
+    // Which pointers are live: Stage 3 UDP 5005 tracker, tracked hands, otherwise your head.
     const hands = this.hand ? this.hand.list : [];
-    this.usingHand = !this.handsOff && hands.some((h) => h.active);
+    const trackerOn = !this.handsOff && !!(this.tracker && this.tracker.active);
+    this.usingHand = !this.handsOff && (trackerOn || hands.some((h) => h.active));
     this.head.active = !this.usingHand;
     if (this.head.active) cam.getWorldDirection(this.head.dir);
     this.handPointers.forEach((p, i) => {
@@ -358,6 +467,12 @@ export class Gaze {
       p.src = h || null;
       if (on) p.dir.copy(h.dir);
     });
+    const tp = this.trackerPointer;
+    if (!trackerOn && tp.active) { tp.hovered = null; tp.locked = null; tp.hit = null; }
+    if (trackerOn && !tp.active) tp.aim.copy(this.tracker.dir);
+    tp.active = trackerOn;
+    tp.src = trackerOn ? this.tracker : null;
+    if (trackerOn) tp.dir.copy(this.tracker.dir);
     if (!this.primary.active) this.primary = this.pointers.find((p) => p.active) || this.head;
     for (const p of this.pointers) {
       if (!p.active) continue;
@@ -381,6 +496,7 @@ export class Gaze {
       if (!p.active) continue;
       if (this.drag && this.drag.pointer === p) { this.updateDrag(p, dt); continue; }
       const target = this.pick(p, list, cands, dt);
+      if (selectable(target)) { p.lastBtn = target; p.lastBtnAt = performance.now(); }
       if (target !== p.hovered) {
         p.hovered = target;
         p.dwell = 0;
@@ -429,22 +545,69 @@ export class Gaze {
     }
   }
 
-  // Carrying a window: it follows the pointer, stays upright and faces you.
+  // Carrying a window or sliding its depth (slide right -> near, slide left -> far).
   updateDrag(p, dt) {
     const dr = this.drag;
     const obj = dr.obj;
-    _p.copy(p.dir).multiplyScalar(dr.dist).add(_o);
-    _p.y += dr.offsetY;
-    obj.parent.worldToLocal(_p);
-    obj.position.lerp(_p, Math.min(1, dt * 14));
-    const camLocal = obj.parent.worldToLocal(_o.clone());
-    obj.rotation.set(0, Math.atan2(camLocal.x - obj.position.x, camLocal.z - obj.position.z), 0);
+    if (dr.mode === 'depth') {
+      const curAngle = Math.atan2(p.dir.dot(dr.right), Math.max(0.1, p.dir.dot(dr.ray)));
+      const deltaAngle = curAngle - dr.startAngle;
+      const targetDist = clamp(dr.dist0 - deltaAngle * 4.5, 0.55, 6.0);
+      dr.dist = damp(dr.dist, targetDist, 14, dt);
+      _p.copy(_o).addScaledVector(dr.ray, dr.dist);
+      if (obj.parent) obj.parent.worldToLocal(_p);
+      obj.position.copy(_p);
+      p.dist = damp(p.dist, dr.dist, 12, dt);
+      p.hovered = null;
+      if (dr.byPinch && p.isHand) {
+        p.progress = 1;
+      } else {
+        dr.still = p.turnSpeed < 0.22 ? dr.still + dt : Math.max(0, dr.still - dt * 3);
+        p.progress = Math.min(1, dr.still / 1.3);
+        if (dr.still > 1.3) this.endDrag();
+      }
+      return;
+    }
+    // Two-hand resize: when the second hand pinches while carrying a window, lock position
+    // and smoothly scale the window as you spread or bring your two hands together.
+    const other = (dr.byPinch && p.isHand)
+      ? this.handPointers.find((q) => q !== p && q.active && q.src && q.src.pinching)
+      : null;
+    if (!other) {
+      _p.copy(p.dir).multiplyScalar(dr.dist).add(_o);
+      _p.y += dr.offsetY;
+      if (this.snapGrid) {
+        // Soft height snap to eye-level horizon or any other visible window
+        let snappedY = false;
+        for (const otherPanel of _managedPanels) {
+          if (otherPanel === obj || !otherPanel.visible || !otherPanel.parent) continue;
+          otherPanel.getWorldPosition(_v);
+          if (Math.abs(_p.y - _v.y) < 0.085) { _p.y = _v.y; snappedY = true; break; }
+        }
+        if (!snappedY && Math.abs(_p.y - _o.y) < 0.055) _p.y = _o.y;
+        // Soft 15-degree horizontal angular snap for tidy side-by-side arrangement
+        const dx = _p.x - _o.x;
+        const dz = _p.z - _o.z;
+        const rad = Math.hypot(dx, dz);
+        if (rad > 0.25) {
+          const ang = Math.atan2(dx, dz);
+          const step = Math.PI / 12;
+          const nearest = Math.round(ang / step) * step;
+          if (Math.abs(ang - nearest) < 0.045) {
+            _p.x = _o.x + Math.sin(nearest) * rad;
+            _p.z = _o.z + Math.cos(nearest) * rad;
+          }
+        }
+      }
+      obj.parent.worldToLocal(_p);
+      obj.position.lerp(_p, Math.min(1, dt * 14));
+      const camLocal = obj.parent.worldToLocal(_o.clone());
+      obj.rotation.set(0, Math.atan2(camLocal.x - obj.position.x, camLocal.z - obj.position.z), 0);
+    }
     p.dist = damp(p.dist, dr.dist, 10, dt);
     p.hovered = null;
     if (dr.byPinch && p.isHand) {
       p.progress = 1;                 // held by the pinch: open your fingers to drop it
-      // Two-hand resize: the other hand pinches too, then spread or close your hands.
-      const other = this.handPointers.find((q) => q !== p && q.active && q.src && q.src.pinching);
       if (other) {
         const sep = p.dir.angleTo(other.dir);
         if (!dr.scale0) { dr.scale0 = { sep: Math.max(0.05, sep), s: obj.scale.x }; this.sound.tick(); }
@@ -534,14 +697,16 @@ export function iconButton(ctx, { size = 0.07, icon = null, glyph = '', onSelect
     w: size, h: size, onSelect, ppm: 1000,
     draw: (c, W, H) => {
       const on = active ? active() : false;
+      const fillOff = typeof color === 'function' ? color() : color;
+      const iconName = typeof icon === 'function' ? icon() : icon;
       c.beginPath();
       c.arc(W / 2, H / 2, W / 2 - 2, 0, Math.PI * 2);
-      c.fillStyle = on ? accent : color || 'rgba(255,255,255,0.14)';
+      c.fillStyle = on ? accent : fillOff || 'rgba(255,255,255,0.14)';
       c.fill();
       c.lineWidth = Math.max(1.5, W * 0.015);
       c.strokeStyle = on ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.22)';
       c.stroke();
-      if (icon && drawIcon(c, icon, W / 2, H / 2, W * 0.5)) return;
+      if (iconName && drawIcon(c, iconName, W / 2, H / 2, W * 0.5)) return;
       c.fillStyle = '#fff';
       c.textAlign = 'center';
       c.textBaseline = 'middle';
@@ -601,40 +766,169 @@ export function pillButton(ctx, { w, h = 0.065, label, onSelect, active = () => 
 // ---------------------------------------------------------------------------
 // Windows: glass panel + "ornament" below it (grab bar to move, × to close).
 // ---------------------------------------------------------------------------
+const _managedPanels = new Set();
+
 export function makeOrnament(ctx, owner, { y, onClose, scale = 1 }) {
+  if (owner) _managedPanels.add(owner);
   const g = new THREE.Group();
   g.position.y = y;
   g.scale.setScalar(scale);
   const bar = makeButton(ctx, {
-    w: 0.17, h: 0.03, grow: 0.15, lift: 0.005,
+    w: 0.13, h: 0.034, grow: 0.14, lift: 0.005,
     draw: (c, W, H) => {
-      roundRect(c, W * 0.1, H * 0.3, W * 0.8, H * 0.4, H * 0.2);
-      c.fillStyle = 'rgba(255,255,255,0.75)';
+      roundRect(c, W * 0.08, H * 0.28, W * 0.84, H * 0.44, H * 0.22);
+      c.fillStyle = 'rgba(255,255,255,0.82)';
       c.fill();
     },
-    onSelect: () => ctx.gaze.startDrag(owner, { offsetY: -y * scale * (owner.scale.y || 1), onDrop: () => ctx.toast('Placed') }),
+    onSelect: () => {
+      owner.getWorldPosition(_pinObj);
+      bar.getWorldPosition(_pinCam);
+      const offsetY = _pinObj.y - _pinCam.y;
+      ctx.gaze.startDrag(owner, {
+        offsetY,
+        onDrop: () => {
+          pinPanelInWorld(ctx, owner);
+          ctx.toast('📌 Pinned in place', 1400);
+        },
+      });
+    },
   });
+  bar.position.x = -0.025;
   g.add(bar);
+
+  // Depth slide bar: hold & slide right -> panel comes nearer, slide left -> panel goes farther.
+  const depthBar = makeButton(ctx, {
+    w: 0.13, h: 0.036, grow: 0.14, lift: 0.005,
+    draw: (c, W, H) => {
+      roundRect(c, W * 0.06, H * 0.18, W * 0.88, H * 0.64, H * 0.32);
+      c.fillStyle = 'rgba(70, 200, 255, 0.85)';
+      c.fill();
+      c.lineWidth = 1.5;
+      c.strokeStyle = 'rgba(255,255,255,0.75)';
+      c.stroke();
+      c.fillStyle = '#061522';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.font = font(700, H * 0.38);
+      c.fillText('◀  ▶', W / 2, H / 2 + 0.5);
+    },
+    onSelect: () => {
+      ctx.gaze.startDepthSlide(owner, {
+        onDrop: () => {
+          pinPanelInWorld(ctx, owner);
+          owner.getWorldPosition(_pinObj);
+          ctx.camera.getWorldPosition(_pinCam);
+          ctx.toast(`📌 Distance: ${_pinObj.distanceTo(_pinCam).toFixed(2)} m`, 1400);
+        },
+      });
+    },
+  });
+  depthBar.position.x = 0.125;
+  g.add(depthBar);
+
+  // Minimize button (yellow glass circle with '-') -> sends panel to the Minimized Panels bar
+  const minBtn = iconButton(ctx, {
+    size: 0.048,
+    icon: 'minus',
+    color: 'rgba(255, 175, 20, 0.88)',
+    onSelect: () => { if (ctx.minimizePanel) ctx.minimizePanel(owner); },
+  });
+  minBtn.position.x = -0.135;
+  g.add(minBtn);
+
   if (onClose) {
-    const close = closeButton(ctx, { onSelect: onClose });
-    close.position.x = -0.14;
+    const close = closeButton(ctx, { size: 0.048, onSelect: onClose });
+    close.position.x = -0.195;
     g.add(close);
   }
   return g;
 }
 
-export function makeWindow(ctx, { w, h, draw, onClose, ppm = 800 }) {
+// Distance-adaptive cylindrical curvature: panels gently curve toward your eyes based on distance.
+const _curvedPanels = new Set();
+const _cpObj = new THREE.Vector3();
+const _cpCam = new THREE.Vector3();
+
+export function applyPlaneCurve(mesh, R) {
+  if (!mesh || !mesh.geometry) return;
+  const geo = mesh.geometry;
+  const pos = geo.attributes && geo.attributes.position;
+  if (!pos || pos.count < 6) return;
+  if (!geo.userData.baseX) {
+    const bx = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) bx[i] = pos.getX(i);
+    geo.userData.baseX = bx;
+  }
+  const bx = geo.userData.baseX;
+  for (let i = 0; i < pos.count; i++) {
+    const theta = bx[i] / R;
+    pos.setX(i, R * Math.sin(theta));
+    pos.setZ(i, R * (1 - Math.cos(theta)));
+  }
+  pos.needsUpdate = true;
+  geo.computeBoundingSphere();
+  geo.computeBoundingBox();
+}
+
+export function registerCurvedPanel(group, { meshes = [], childGroups = [], radiusScale = 1.35 } = {}) {
+  const entry = { group, meshes, childGroups, radiusScale, lastR: 0 };
+  _curvedPanels.add(entry);
+  group.userData.refreshCurve = () => {
+    entry.lastR = 0;
+    for (const cg of entry.childGroups) {
+      if (!cg) continue;
+      for (const ch of cg.children) delete ch.userData._curveBase;
+    }
+  };
+  return entry;
+}
+
+export function updateAllPanelCurves(ctx) {
+  if (!_curvedPanels.size || !ctx || !ctx.camera) return;
+  ctx.camera.getWorldPosition(_cpCam);
+  for (const e of _curvedPanels) {
+    const g = e.group;
+    if (!g.visible || !g.parent) continue;
+    g.getWorldPosition(_cpObj);
+    const d = Math.max(0.55, _cpObj.distanceTo(_cpCam));
+    const sc = Math.max(0.25, g.scale.x || 1);
+    const R = clamp((d * e.radiusScale) / sc, 0.9, 8.0);
+    if (Math.abs(R - e.lastR) < 0.025) continue;
+    e.lastR = R;
+    for (const m of e.meshes) applyPlaneCurve(m, R);
+    for (const cg of e.childGroups) {
+      if (!cg) continue;
+      const cgScale = Math.max(0.2, cg.scale.x || 1);
+      for (const ch of cg.children) {
+        if (!ch.userData._curveBase) {
+          ch.userData._curveBase = { x: ch.position.x, y: ch.position.y, z: ch.position.z };
+        }
+        const b = ch.userData._curveBase;
+        const wx = b.x * cgScale;
+        const theta = wx / R;
+        ch.position.set((R * Math.sin(theta)) / cgScale, b.y, b.z + (R * (1 - Math.cos(theta))) / cgScale);
+        ch.rotation.y = -theta;
+      }
+    }
+  }
+}
+
+export function makeWindow(ctx, { w, h, draw, onClose, ppm = 800, curved = true, dragTarget = null }) {
   const group = new THREE.Group();
   const bg = canvasPlane(w, h, (c, W, H, u) => {
     drawGlass(c, W, H, 3.2 * u);
     if (draw) draw(c, W, H, u);
-  }, { ppm });
+  }, { ppm, segsX: curved ? 24 : 1 });
   ctx.gaze.add(bg); // blocks the pointer and gives the reticle a depth
   group.add(bg);
   const content = new THREE.Group();
   content.position.z = 0.006;
   group.add(content);
-  group.add(makeOrnament(ctx, group, { y: -h / 2 - 0.05, onClose }));
+  const orn = makeOrnament(ctx, dragTarget || group, { y: -h / 2 - 0.05, onClose });
+  group.add(orn);
+  if (curved) {
+    registerCurvedPanel(group, { meshes: [bg], childGroups: [content, orn] });
+  }
   return {
     group, content, bg,
     redraw: () => bg.userData.redraw(),

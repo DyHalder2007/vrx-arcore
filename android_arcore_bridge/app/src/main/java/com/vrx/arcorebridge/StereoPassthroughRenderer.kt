@@ -27,6 +27,9 @@ class StereoPassthroughRenderer(
     private val onPose: (String) -> Unit
 ) : GLSurfaceView.Renderer {
 
+    @Volatile
+    var passthroughEnabled: Boolean = true
+
     private var texId = -1
     private var program = 0
     private var aPos = 0
@@ -34,12 +37,13 @@ class StereoPassthroughRenderer(
     private var viewportW = 1
     private var viewportH = 1
     private var lastPoseMs = 0L
+    private var configuredSession: Session? = null
+    private var lastRotation = -1
+    private var viewportDirty = true
+    private var uvReady = false
 
     private val quadCoords: FloatBuffer = floatBufferOf(
         -1f, -1f,  1f, -1f,  -1f,  1f,  1f,  1f
-    )
-    private val ndcUv: FloatBuffer = floatBufferOf(
-        0f, 0f,  1f, 0f,  0f, 1f,  1f, 1f
     )
     private val texUv: FloatBuffer = floatBufferOf(
         0f, 0f,  1f, 0f,  0f, 1f,  1f, 1f
@@ -87,59 +91,75 @@ class StereoPassthroughRenderer(
         GLES20.glLinkProgram(program)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUv = GLES20.glGetAttribLocation(program, "aUv")
+        configuredSession = null
+        viewportDirty = true
+        uvReady = false
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewportW = width.coerceAtLeast(1)
         viewportH = height.coerceAtLeast(1)
+        viewportDirty = true
+        uvReady = false
         GLES20.glViewport(0, 0, viewportW, viewportH)
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val session = getSession() ?: return
         try {
+            if (configuredSession !== session) {
+                session.setCameraTextureName(texId)
+                configuredSession = session
+                viewportDirty = true
+                uvReady = false
+            }
+            @Suppress("DEPRECATION")
             val rotation = activity.windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_90
-            session.setDisplayGeometry(rotation, (viewportW / 2).coerceAtLeast(1), viewportH)
-            session.setCameraTextureName(texId)
-            val frame: Frame = session.update()
-            if (frame.hasDisplayGeometryChanged()) {
-                frame.transformCoordinates2d(
-                    Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
-                    quadCoords,
-                    Coordinates2d.TEXTURE_NORMALIZED,
-                    texUv
-                )
-            } else {
-                frame.transformCoordinates2d(
-                    Coordinates2d.VIEW_NORMALIZED,
-                    ndcUv,
-                    Coordinates2d.TEXTURE_NORMALIZED,
-                    texUv
-                )
+            if (viewportDirty || rotation != lastRotation) {
+                session.setDisplayGeometry(rotation, (viewportW / 2).coerceAtLeast(1), viewportH)
+                lastRotation = rotation
+                viewportDirty = false
+                uvReady = false
             }
 
-            // Draw the exact same ARCore camera feed into Left Eye & Right Eye viewports
-            GLES20.glUseProgram(program)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+            val frame: Frame = session.update()
 
-            quadCoords.position(0)
-            texUv.position(0)
-            GLES20.glEnableVertexAttribArray(aPos)
-            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quadCoords)
-            GLES20.glEnableVertexAttribArray(aUv)
-            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, texUv)
+            if (passthroughEnabled) {
+                if (!uvReady || frame.hasDisplayGeometryChanged()) {
+                    quadCoords.position(0)
+                    texUv.position(0)
+                    frame.transformCoordinates2d(
+                        Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+                        quadCoords,
+                        Coordinates2d.TEXTURE_NORMALIZED,
+                        texUv
+                    )
+                    uvReady = true
+                }
 
-            val halfW = viewportW / 2
-            GLES20.glViewport(0, 0, halfW, viewportH)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                // Draw the exact same ARCore camera feed into Left Eye & Right Eye viewports
+                GLES20.glUseProgram(program)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
 
-            GLES20.glViewport(halfW, 0, viewportW - halfW, viewportH)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                quadCoords.position(0)
+                texUv.position(0)
+                GLES20.glEnableVertexAttribArray(aPos)
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quadCoords)
+                GLES20.glEnableVertexAttribArray(aUv)
+                GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, texUv)
 
-            GLES20.glDisableVertexAttribArray(aPos)
-            GLES20.glDisableVertexAttribArray(aUv)
+                val halfW = viewportW / 2
+                GLES20.glViewport(0, 0, halfW, viewportH)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glViewport(halfW, 0, viewportW - halfW, viewportH)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                GLES20.glDisableVertexAttribArray(aPos)
+                GLES20.glDisableVertexAttribArray(aUv)
+            }
 
             // Push true 6-DOF ARCore pose to WebView at up to ~60 Hz
             val now = System.currentTimeMillis()

@@ -1,7 +1,7 @@
 // Home launcher (grid of app icons) and the Dock (look down to see it).
 import * as THREE from 'three';
 import {
-  canvasPlane, drawGlass, font, fitText, placeInFront, Presence, iconButton, closeButton, setGroupOpacity,
+  canvasPlane, drawGlass, roundRect, font, fitText, placeInFront, Presence, makeButton, iconButton, closeButton, setGroupOpacity,
   damp, clamp, D2R,
 } from './ui.js';
 import { drawIcon } from './icons.js';
@@ -20,6 +20,8 @@ export const APPS = [
   { id: 'widgets', name: 'Widgets', tint: '#f29a1c' },
   { id: 'display', name: 'Display', tint: '#6e6e78' },
   { id: 'desktop', name: 'PC Screen', tint: '#1d8ff2' },
+  { id: 'keyboard', name: 'Keyboard', tint: '#3a7bd5' },
+  { id: 'youtube', name: 'YouTube', tint: '#e52d27' },
   { id: 'jarvis', name: 'JARVIS', tint: '#0b2a3a', line: '#7ff3ff' },
 ];
 
@@ -79,10 +81,10 @@ export function createHome(ctx) {
   }
 
   const icons = [];
-  const rows = [APPS.slice(0, 6), APPS.slice(6)];
+  const rows = [APPS.slice(0, 7), APPS.slice(7)];
   rows.forEach((row, r) => {
     row.forEach((app, i) => {
-      const x = (i - (row.length - 1) / 2) * 0.22;
+      const x = (i - (row.length - 1) / 2) * 0.195;
       const y = r === 0 ? 0.1 : -0.17;
       const holder = new THREE.Group();
       const a = x / DIST;
@@ -161,12 +163,15 @@ export function createHome(ctx) {
 export function createDock(ctx) {
   const group = new THREE.Group();
   ctx.world.add(group);
-  const DIST = 0.85;
-  const PITCH = -42 * D2R;
+  const DIST = 0.95;
+  const PITCH = -30 * D2R;
 
   // Exit needs a second select within 3 s, so a stray glance can't throw you out of VR.
   let exitArmed = 0;
-  const exitBtn = { icon: 'exit', accent: '#ff453a', color: () => performance.now() < exitArmed };
+  const exitBtn = {
+    label: () => (performance.now() < exitArmed ? 'Tap Again to Exit' : 'Exit VR'),
+    icon: 'exit', accent: '#ff453a', color: () => performance.now() < exitArmed,
+  };
   exitBtn.act = () => {
     if (performance.now() < exitArmed) { exitArmed = 0; ctx.exit(); return; }
     exitArmed = performance.now() + 3000;
@@ -174,27 +179,42 @@ export function createDock(ctx) {
     setTimeout(() => { exitArmed = 0; redrawAll(); }, 3050);
   };
   const buttons = [
-    { icon: 'home', act: () => ctx.home.toggle() },
-    { icon: 'environments', act: () => ctx.launch('environments') },
-    { icon: 'minus', act: () => ctx.immersion.step(-1) },
-    { icon: 'plus', act: () => ctx.immersion.step(1) },
-    { icon: 'hand', act: () => ctx.setHands(!ctx.handsOn()), active: () => ctx.handsOn() },
-    { icon: 'follow', act: () => ctx.setFollow(!ctx.follow()), active: () => ctx.follow() },
-    { icon: 'desktop', act: () => ctx.launch('desktop') },
-    { icon: 'jarvis', act: () => ctx.jarvis && ctx.jarvis.summon(), active: () => !!(ctx.jarvis && ctx.jarvis.micState === 'wake'), accent: '#0b6b80' },
-    { icon: 'clear', act: () => ctx.closeAll() },
-    { icon: 'recenter', act: () => { ctx.recenter(); } },
+    { label: 'Home', icon: 'home', act: () => ctx.home.toggle() },
+    { label: () => (ctx.cameraOn() ? 'Camera ON' : 'Camera OFF'), icon: () => (ctx.cameraOn() ? 'camera' : 'cameraOff'), act: () => ctx.setCamera(!ctx.cameraOn()), active: () => ctx.cameraOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.55)' },
+    { label: 'Worlds', icon: 'environments', act: () => ctx.launch('environments') },
+    { label: () => (ctx.focusDimOn && ctx.focusDimOn() ? 'Focus Dim ON' : 'Focus Dim'), icon: 'bulb', act: () => ctx.setFocusDim && ctx.setFocusDim(!ctx.focusDimOn()), active: () => !!(ctx.focusDimOn && ctx.focusDimOn()), accent: '#ffd60a' },
+    { label: 'Keyboard', icon: 'keyboard', act: () => ctx.launch('keyboard') },
+    { label: () => (ctx.handsOn() ? 'Hands ON' : 'Hands OFF'), icon: 'hand', act: () => ctx.setHands(!ctx.handsOn()), active: () => ctx.handsOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.45)' },
+    { label: () => (ctx.follow() ? 'Follow ON' : 'Follow OFF'), icon: 'follow', act: () => ctx.setFollow(!ctx.follow()), active: () => ctx.follow() },
+    { label: 'PC Screen', icon: 'desktop', act: () => ctx.launch('desktop') },
+    { label: 'Jarvis', icon: 'jarvis', act: () => ctx.jarvis && ctx.jarvis.summon(), active: () => !!(ctx.jarvis && ctx.jarvis.micState === 'wake'), accent: '#0b6b80' },
+    { label: 'Close All', icon: 'clear', act: () => ctx.closeAll() },
+    { label: 'Recenter', icon: 'recenter', act: () => { ctx.recenter(); } },
     exitBtn,
   ];
-  const SP = 0.064;
-  const W_DOCK = buttons.length * SP + 0.03;
+  const SP = 0.072;
+  const W_DOCK = buttons.length * SP + 0.04;
 
-  const bg = canvasPlane(W_DOCK, 0.088, (c, W, H) => drawGlass(c, W, H, H / 2, { alpha: 0.85 }), { ppm: 900 });
-  ctx.gaze.add(bg);
+  const bg = canvasPlane(W_DOCK, 0.10, (c, W, H) => drawGlass(c, W, H, H / 2, { alpha: 0.86 }), { ppm: 900 });
+  ctx.gaze.add(bg, { noSnap: true });
   group.add(bg);
 
-  const status = canvasPlane(W_DOCK, 0.05, null, { ppm: 900 });
-  status.position.y = 0.072;
+  // Live phone battery status (Android Chrome supports navigator.getBattery)
+  let batText = '';
+  if (navigator.getBattery) {
+    navigator.getBattery().then((b) => {
+      const syncBat = () => {
+        const pct = Math.round((b.level || 0) * 100);
+        batText = `   ·   ${b.charging ? '⚡' : '🔋'} ${pct}%`;
+      };
+      syncBat();
+      b.addEventListener('levelchange', syncBat);
+      b.addEventListener('chargingchange', syncBat);
+    }).catch(() => {});
+  }
+
+  const status = canvasPlane(W_DOCK + 0.12, 0.046, null, { ppm: 900 });
+  status.position.y = 0.128;
   group.add(status);
   let lastStatus = '';
   function drawStatus() {
@@ -202,8 +222,13 @@ export function createDock(ctx) {
     const imm = Math.round(ctx.immersion.target * 100);
     const live = ctx.liveViewers && ctx.liveViewers() > 0 ? '🔴 LIVE   ·   ' : '';
     const mic = ctx.jarvis ? ctx.jarvis.micState : 'off';
-    const micText = { wake: '   ·   “Hey Jarvis” on', live: '   ·   Listening…', blocked: '   ·   Tap to enable mic' }[mic] || '';
-    const text = `${live}${timeStr()}   ·   ${imm === 0 ? 'Passthrough' : `${env ? env.name : ''}  ${imm}%`}${micText}`;
+    const micText = { wake: '   ·   “Hey Jarvis”', live: '   ·   Listening…', blocked: '   ·   Tap for mic' }[mic] || '';
+    const trkText = ctx.tracker && ctx.tracker.active ? '   ·   🎯 6DoF' : '';
+    const dimText = ctx.focusDimOn && ctx.focusDimOn() ? '   ·   💡 Dim' : '';
+    const fpsVal = ctx.stats ? ctx.stats().fps : 0;
+    const fpsText = fpsVal ? `   ·   ${fpsVal} FPS` : '';
+    const bgText = !ctx.cameraOn() ? (imm === 0 ? 'Camera Off' : `${env ? env.name : ''} ${imm}%`) : (imm === 0 ? 'Passthrough' : `${env ? env.name : ''} ${imm}%`);
+    const text = `${live}${timeStr()}   ·   ${bgText}${dimText}${batText}${trkText}${fpsText}${micText}`;
     if (text === lastStatus) return;
     lastStatus = text;
     redrawAll();
@@ -211,55 +236,261 @@ export function createDock(ctx) {
       c.textAlign = 'center';
       c.textBaseline = 'middle';
       c.fillStyle = '#fff';
-      c.shadowColor = 'rgba(0,0,0,0.8)';
-      c.shadowBlur = H * 0.2;
-      c.font = font(600, H * 0.5);
+      c.shadowColor = 'rgba(0,0,0,0.85)';
+      c.shadowBlur = H * 0.22;
+      const sz = fitText(c, text, 600, H * 0.48, W - 16);
+      c.font = font(600, sz);
       c.fillText(text, W / 2, H / 2);
     });
   }
 
-  // Plain glass circles with white line icons; toggles turn blue when on.
+  // Floating tooltip pill that glides above whichever taskbar button is hovered
+  const tooltip = canvasPlane(0.26, 0.044, null, { ppm: 900 });
+  tooltip.position.set(0, 0.078, 0.028);
+  tooltip.renderOrder = 60;
+  if (tooltip.material) { tooltip.material.depthTest = false; tooltip.material.opacity = 0; }
+  tooltip.visible = false;
+  group.add(tooltip);
+  let lastTipText = '';
+  let tipVis = 0;
+  function drawTooltip(text) {
+    if (text === lastTipText) return;
+    lastTipText = text;
+    tooltip.userData.redraw((c, W, H) => {
+      c.font = font(700, H * 0.46);
+      const pad = H * 0.85;
+      const tw = Math.min(W - 6, Math.max(H * 1.8, c.measureText(text).width + pad));
+      const x = (W - tw) / 2;
+      c.save();
+      c.translate(x, 2);
+      drawGlass(c, tw, H - 4, (H - 4) / 2, { tint: [14, 24, 42], alpha: 0.94, border: 0.65 });
+      c.restore();
+      c.fillStyle = '#ffffff';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      const sz = fitText(c, text, 700, H * 0.46, tw - H * 0.55);
+      c.font = font(700, sz);
+      c.fillText(text, W / 2, H / 2 + 0.5);
+    });
+  }
+
+  // Plain glass circles with white line icons; toggles light up when on.
   const toggles = [];
+  const dockMeshes = new Set([bg]);
+  const btnMeta = new Map(); // faceMesh -> { x, label }
   const redrawAll = () => { for (const tb of toggles) tb.userData.redraw(); };
   buttons.forEach((b, i) => {
-    const onSelect = () => { b.act(); redrawAll(); };
+    const bx = (i - (buttons.length - 1) / 2) * SP;
+    const onSelect = () => {
+      Promise.resolve(b.act()).finally(() => { redrawAll(); lastStatus = ''; });
+      redrawAll();
+    };
     const btn = iconButton(ctx, {
-      size: 0.056, icon: b.icon, onSelect, accent: b.accent || '#0a84ff',
+      size: 0.062, icon: b.icon, onSelect, accent: b.accent || '#0a84ff',
+      color: b.offColor || null,
       active: b.active || (b.color ? () => !!b.color() : null),
     });
     if (b.active || b.color) toggles.push(btn);
-    btn.position.set((i - (buttons.length - 1) / 2) * SP, 0, 0.004);
+    if (btn.userData.face) {
+      dockMeshes.add(btn.userData.face);
+      btnMeta.set(btn.userData.face, { x: bx, label: b.label });
+    }
+    btn.position.set(bx, 0, 0.016);
     group.add(btn);
   });
 
+  // Second bar below the main dock: shows minimized panels as one-tap restore pills.
+  const minBarGroup = new THREE.Group();
+  minBarGroup.position.set(0, -0.102, 0.012);
+  minBarGroup.visible = false;
+  group.add(minBarGroup);
+  const minMeshes = [];
+  let lastMinRev = -1;
+
   let vis = 0;
   let shown = false;
+  let hoverHoldUntil = 0;
   setGroupOpacity(group, 0);
   const _pos = new THREE.Vector3();
 
+  function rebuildMinBar() {
+    for (const m of minMeshes) {
+      dockMeshes.delete(m);
+      btnMeta.delete(m);
+      ctx.gaze.remove(m);
+    }
+    minMeshes.length = 0;
+    minBarGroup.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        }
+      }
+    });
+    minBarGroup.clear();
+
+    const items = ctx.minimized || [];
+    if (!items.length) {
+      minBarGroup.visible = false;
+      return;
+    }
+
+    const hasAll = items.length >= 2;
+    const chipW = 0.145;
+    const chipH = 0.054;
+    const allW = 0.098;
+    const gap = 0.012;
+    const padX = 0.026;
+    const innerW = items.length * chipW + (items.length - 1) * gap + (hasAll ? gap + allW : 0);
+    const barW = innerW + padX * 2;
+    const barH = 0.082;
+
+    const minBg = canvasPlane(barW, barH, (c, W, H) => {
+      drawGlass(c, W, H, H / 2, { tint: [22, 26, 38], alpha: 0.78, border: 0.55 });
+    }, { ppm: 700 });
+    minBarGroup.add(minBg);
+    dockMeshes.add(minBg);
+    minMeshes.push(minBg);
+
+    let curX = -innerW / 2;
+    for (const entry of items) {
+      const cx = curX + chipW / 2;
+      const chip = makeButton(ctx, {
+        w: chipW, h: chipH, ppm: 850,
+        onSelect: () => ctx.restorePanel(entry),
+        draw: (c, W, H) => {
+          roundRect(c, 2, 2, W - 4, H - 4, (H - 4) / 2);
+          c.fillStyle = 'rgba(255, 185, 35, 0.20)';
+          c.fill();
+          c.lineWidth = Math.max(1.5, H * 0.04);
+          c.strokeStyle = 'rgba(255, 200, 75, 0.62)';
+          c.stroke();
+          const iconX = H * 0.54;
+          const hasIcon = entry.icon && drawIcon(c, entry.icon, iconX, H / 2, H * 0.50);
+          const textX = hasIcon ? H * 0.96 : H * 0.36;
+          const maxW = W - textX - H * 0.30;
+          c.fillStyle = '#ffffff';
+          c.textAlign = 'left';
+          c.textBaseline = 'middle';
+          const label = entry.name || 'Panel';
+          const sz = fitText(c, label, 600, H * 0.38, maxW);
+          c.font = font(600, sz);
+          c.fillText(label, textX, H / 2 + 0.5);
+        },
+      });
+      chip.position.set(cx, 0, 0.014);
+      minBarGroup.add(chip);
+      if (chip.userData.face) {
+        dockMeshes.add(chip.userData.face);
+        btnMeta.set(chip.userData.face, { x: cx, label: 'Restore ' + (entry.name || 'Panel') });
+        minMeshes.push(chip.userData.face);
+      }
+      curX += chipW + gap;
+    }
+
+    if (hasAll) {
+      const ax = curX + allW / 2;
+      const allBtn = makeButton(ctx, {
+        w: allW, h: chipH, ppm: 850,
+        onSelect: () => ctx.restoreAllPanels(),
+        draw: (c, W, H) => {
+          roundRect(c, 2, 2, W - 4, H - 4, (H - 4) / 2);
+          c.fillStyle = 'rgba(10, 132, 255, 0.42)';
+          c.fill();
+          c.lineWidth = Math.max(1.5, H * 0.04);
+          c.strokeStyle = 'rgba(120, 200, 255, 0.72)';
+          c.stroke();
+          c.fillStyle = '#ffffff';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          const sz = fitText(c, 'Restore All', 700, H * 0.34, W - H * 0.4);
+          c.font = font(700, sz);
+          c.fillText('Restore All', W / 2, H / 2 + 0.5);
+        },
+      });
+      allBtn.position.set(ax, 0, 0.014);
+      minBarGroup.add(allBtn);
+      if (allBtn.userData.face) {
+        dockMeshes.add(allBtn.userData.face);
+        btnMeta.set(allBtn.userData.face, { x: ax, label: 'Restore All Panels' });
+        minMeshes.push(allBtn.userData.face);
+      }
+    }
+
+    setGroupOpacity(minBarGroup, vis);
+    minBarGroup.visible = vis > 0.005;
+  }
+
+  const _camW = new THREE.Vector3();
+  const _camL = new THREE.Vector3();
   function place() {
     const f = ctx.headingDir();
     const a = Math.atan2(f.x, f.z);
-    group.position.set(Math.sin(a) * DIST * Math.cos(PITCH), Math.sin(PITCH) * DIST, Math.cos(a) * DIST * Math.cos(PITCH));
-    ctx.world.localToWorld(_pos.copy(group.position));
-    group.lookAt(ctx.camera.getWorldPosition(new THREE.Vector3()));
+    ctx.camera.getWorldPosition(_camW);
+    _camL.copy(_camW);
+    ctx.world.worldToLocal(_camL);
+    group.position.set(
+      _camL.x + Math.sin(a) * DIST * Math.cos(PITCH),
+      _camL.y + Math.sin(PITCH) * DIST,
+      _camL.z + Math.cos(a) * DIST * Math.cos(PITCH)
+    );
+    group.lookAt(_camW);
+  }
+
+  function hoveredDockButton() {
+    for (const p of ctx.gaze.pointers) {
+      if (p.active && p.hovered && btnMeta.has(p.hovered)) return btnMeta.get(p.hovered);
+    }
+    return null;
+  }
+
+  function isDockHovered() {
+    for (const p of ctx.gaze.pointers) {
+      if (p.active && p.hovered && dockMeshes.has(p.hovered)) return true;
+    }
+    return false;
   }
 
   return {
     update(t, dt) {
+      const now = performance.now();
       const pitch = ctx.headPitch();
-      if (!shown && pitch < -26 * D2R && !ctx.gaze.drag) {
+      if (ctx.minimizedRev !== lastMinRev) {
+        lastMinRev = ctx.minimizedRev;
+        rebuildMinBar();
+      }
+      if (shown && isDockHovered()) hoverHoldUntil = now + 600;
+      if (!shown && pitch < -20 * D2R && !ctx.gaze.drag) {
         shown = true;
+        hoverHoldUntil = now + 600;
         place();
         for (const tb of toggles) tb.userData.redraw(); // may have changed by voice / keys
       }
-      if (shown && pitch > -14 * D2R) shown = false;
+      if (shown && pitch > -9 * D2R && now > hoverHoldUntil) shown = false;
       const nv = damp(vis, shown ? 1 : 0, 10, dt);
       if (Math.abs(nv - vis) > 0.001 || (nv !== vis && nv < 0.002)) {
         vis = nv < 0.002 && !shown ? 0 : nv;
         setGroupOpacity(group, vis);
+        minBarGroup.visible = !!(ctx.minimized && ctx.minimized.length) && vis > 0.005;
       }
-      if (vis > 0) drawStatus();
+      if (vis > 0) {
+        drawStatus();
+        const hb = hoveredDockButton();
+        if (hb) {
+          const text = typeof hb.label === 'function' ? hb.label() : hb.label;
+          drawTooltip(text);
+          tooltip.position.x = tipVis < 0.05 ? hb.x : damp(tooltip.position.x, hb.x, 18, dt);
+        }
+        tipVis = damp(tipVis, hb ? 1 : 0, 16, dt);
+        tooltip.visible = tipVis > 0.02 && vis > 0.05;
+        if (tooltip.material) tooltip.material.opacity = tipVis * vis;
+      } else {
+        tipVis = 0;
+        tooltip.visible = false;
+      }
     },
   };
 }

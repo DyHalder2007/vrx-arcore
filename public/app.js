@@ -551,6 +551,16 @@ function setSnapGrid(on) {
 
 async function setCamera(on) {
   cameraEnabled = !!on;
+  if (ARCORE_MODE) {
+    const bg = cameraEnabled ? 'transparent' : '#000';
+    document.documentElement.style.background = bg;
+    document.body.style.background = bg;
+    if (window.VRXNative && typeof window.VRXNative.setPassthrough === 'function') {
+      try { window.VRXNative.setPassthrough(cameraEnabled); } catch (_) {}
+    }
+    if (ctx) ctx.toast(cameraEnabled ? '📷 Camera ON (ARCore passthrough)' : '📷 Camera OFF (black void · 6-DOF active)', 1800);
+    return;
+  }
   if (!cameraEnabled) {
     stopStream();
     els.video.pause();
@@ -560,6 +570,7 @@ async function setCamera(on) {
   }
   try {
     await openCamera();
+    if (videoTex) videoTex.needsUpdate = true;
     if (ctx) ctx.toast('📷 Camera ON', 1800);
   } catch (_) {
     cameraEnabled = false;
@@ -609,7 +620,7 @@ els.vr.addEventListener('pointerup', endPress);
 els.vr.addEventListener('pointercancel', endPress);
 
 function doRecenter() {
-  if (!orient.has) { dragYaw = 0; dragPitch = 0; world.rotation.y = 0; anchorYaw = 0; } else recenter();
+  if (!orient.has && !(ARCORE_MODE && arcoreState.hasPose)) { dragYaw = 0; dragPitch = 0; world.rotation.y = 0; anchorYaw = 0; } else recenter();
   if (tracker && tracker.active) tracker.recenter();
   ctx.toast('Recentered', 1200);
 }
@@ -639,10 +650,13 @@ let eyeRT = null, distortScene, distortMat;
 // Automatic render resolution: as sharp as the screen allows (iPhones are 3×), lowered a step
 // whenever the frame rate drops, raised again when there's headroom. If a lower resolution
 // doesn't make it faster (e.g. Low Power Mode caps Safari at 30 fps), it goes back up.
+const _rawDpr = Math.max(window.devicePixelRatio || 2, 1);
+const _maxPr = ARCORE_MODE ? Math.min(_rawDpr, 1.5) : Math.min(_rawDpr, 2.0);
+const _startPr = ARCORE_MODE ? Math.min(_maxPr, 1.25) : _maxPr;
 const quality = {
-  max: Math.max(window.devicePixelRatio || 2, 1),
-  min: Math.max(1.25, +((window.devicePixelRatio || 2) * 0.72).toFixed(2)),
-  pr: Math.max(window.devicePixelRatio || 2, 1),
+  max: _maxPr,
+  min: ARCORE_MODE ? 0.85 : Math.max(1.0, +(_maxPr * 0.65).toFixed(2)),
+  pr: _startPr,
   good: 0,
   lockUntil: 0,
   last: null, // { fpsBefore, at }
@@ -654,13 +668,13 @@ const quality = {
         else this.noRaiseUntil = now + 10000;
         this.last = null;
       }
-    } else if (fps < 46 && now > this.lockUntil && this.pr > this.min) {
+    } else if (fps < 50 && now > this.lockUntil && this.pr > this.min) {
       this.last = { fpsBefore: fps, at: now };
       next = Math.max(this.min, +(this.pr - 0.15).toFixed(2));
       this.good = 0;
-    } else if (fps >= 54) {
+    } else if (fps >= 56) {
       this.good++;
-      if (this.good >= 2 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.good = 0; }
+      if (this.good >= 3 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.good = 0; }
     } else {
       this.good = 0;
     }
@@ -1006,7 +1020,7 @@ function initThree() {
       fps: fpsShown,
       render: `${Math.round(quality.pr * 100) / 100}× · ${renderer.domElement.width}×${renderer.domElement.height}`,
       hands: tracker.active ? `6DoF (${tracker.mode})` : !settings.hands ? 'Off' : hands.status === 'ready' ? (hands.active ? `${hands.count} ${hands.count === 1 ? 'Hand' : 'Hands'} (${hands.delegate})` : `Ready · 2-Hand (${hands.delegate})`) : hands.status,
-      camera: !cameraEnabled ? 'Off' : `${activeCam === 'ultra' ? 'Ultra-wide' : 'Main'} ${els.video.videoWidth}×${els.video.videoHeight}`,
+      camera: ARCORE_MODE ? (cameraEnabled ? 'ARCore 6-DOF' : 'Off (6-DOF active)') : (!cameraEnabled ? 'Off' : `${activeCam === 'ultra' ? 'Ultra-wide' : 'Main'} ${els.video.videoWidth}×${els.video.videoHeight}`),
       world: immersion.target === 0 ? 'Passthrough' : `${env.current ? env.current.name : ''} ${Math.round(immersion.target * 100)}%`,
     }),
   };
@@ -1137,7 +1151,7 @@ function loop(now) {
 
   // Stage 3 UDP tracker + hands.
   tracker.update(dt);
-  if (cameraEnabled) {
+  if (cameraEnabled && (!ARCORE_MODE || stream)) {
     hands.update(dt, { tanHalfV, aspect: vAspect }, immersion.value);
   }
   gaze.update(dt);
@@ -1156,10 +1170,11 @@ function loop(now) {
   bu.uCamRot.value.copy(_camRot);
 
   // Draw: clear, then left eye, then right eye.
+  const clearAlpha = (ARCORE_MODE && cameraEnabled) ? 0 : 1;
   renderer.setScissorTest(true);
   renderer.setViewport(0, 0, W, H);
   renderer.setScissor(0, 0, W, H);
-  renderer.setClearColor(0x000000, ARCORE_MODE ? 0 : 1);
+  renderer.setClearColor(0x000000, clearAlpha);
   renderer.clear();
   drawEye(W / 2 - eyeW, eyeW, H, stereo.cameraL);
   drawEye(W / 2, eyeW, H, stereo.cameraR);
@@ -1201,6 +1216,7 @@ function renderEyeLayers(cam) {
 }
 
 function drawEye(x, w, h, cam) {
+  const clearAlpha = (ARCORE_MODE && cameraEnabled) ? 0 : 1;
   const k1 = (settings.barrel || 0) / 100;
   if (k1 > 0.001) {
     // Native 1.0x eyeRT (matches phone screen pixel density without expensive supersampling overdraw).
@@ -1210,12 +1226,12 @@ function drawEye(x, w, h, cam) {
     if (!eyeRT || eyeRT.width !== rtW || eyeRT.height !== rtH) {
       if (eyeRT) eyeRT.dispose();
       eyeRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: false });
-      eyeRT.texture.anisotropy = TEX.aniso;
+      eyeRT.texture.anisotropy = 1;
     }
     renderer.setRenderTarget(eyeRT);
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, rtW, rtH);
-    renderer.setClearColor(0x000000, ARCORE_MODE ? 0 : 1);
+    renderer.setClearColor(0x000000, clearAlpha);
     renderer.clear();
     renderEyeLayers(cam);
     renderer.setRenderTarget(null);

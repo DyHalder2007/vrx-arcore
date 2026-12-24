@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -37,12 +38,20 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("vrx_arcore", MODE_PRIVATE) }
     private lateinit var glView: GLSurfaceView
+    private lateinit var renderer: StereoPassthroughRenderer
     private lateinit var webView: WebView
     private var session: Session? = null
     private var installRequested = false
 
     private val defaultUrl: String
         get() = "http" + "://127.0.0.1:8080/?arcore=1"
+
+    inner class NativeBridge {
+        @JavascriptInterface
+        fun setPassthrough(enabled: Boolean) {
+            renderer.passthroughEnabled = enabled
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,12 +62,13 @@ class MainActivity : AppCompatActivity() {
         val root = FrameLayout(this)
 
         // 1. Native ARCore stereo passthrough layer (bottom)
+        renderer = StereoPassthroughRenderer(this, { session }) { js ->
+            webView.post { webView.evaluateJavascript(js, null) }
+        }
         glView = GLSurfaceView(this).apply {
             preserveEGLContextOnPause = true
             setEGLContextClientVersion(2)
-            setRenderer(StereoPassthroughRenderer(this@MainActivity, { session }) { js ->
-                webView.post { webView.evaluateJavascript(js, null) }
-            })
+            setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
         root.addView(glView, FrameLayout.LayoutParams(
@@ -70,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            addJavascriptInterface(NativeBridge(), "VRXNative")
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -162,7 +173,7 @@ class MainActivity : AppCompatActivity() {
                     configure(Config(this).apply {
                         focusMode = Config.FocusMode.AUTO
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                        planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                        planeFindingMode = Config.PlaneFindingMode.DISABLED
                     })
                 }
             } catch (e: Exception) {
