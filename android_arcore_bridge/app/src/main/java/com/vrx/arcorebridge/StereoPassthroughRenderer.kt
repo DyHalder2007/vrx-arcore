@@ -1,0 +1,180 @@
+package com.vrx.arcorebridge
+
+import android.app.Activity
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.view.Surface
+import com.google.ar.core.Coordinates2d
+import com.google.ar.core.Frame
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.Locale
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.atan
+
+/**
+ * Renders ARCore's camera passthrough side-by-side (left eye + right eye) in OpenGL ES 2.0
+ * and pushes the true 6-DOF pose (x, y, z, qx, qy, qz, qw, tracking, fovY) to VR-X at 60 Hz.
+ */
+class StereoPassthroughRenderer(
+    private val activity: Activity,
+    private val getSession: () -> Session?,
+    private val onPose: (String) -> Unit
+) : GLSurfaceView.Renderer {
+
+    private var texId = -1
+    private var program = 0
+    private var aPos = 0
+    private var aUv = 0
+    private var viewportW = 1
+    private var viewportH = 1
+    private var lastPoseMs = 0L
+
+    private val quadCoords: FloatBuffer = floatBufferOf(
+        -1f, -1f,  1f, -1f,  -1f,  1f,  1f,  1f
+    )
+    private val ndcUv: FloatBuffer = floatBufferOf(
+        0f, 0f,  1f, 0f,  0f, 1f,  1f, 1f
+    )
+    private val texUv: FloatBuffer = floatBufferOf(
+        0f, 0f,  1f, 0f,  0f, 1f,  1f, 1f
+    )
+    private val projMatrix = FloatArray(16)
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        texId = tex[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        val vs = compileShader(
+            GLES20.GL_VERTEX_SHADER,
+            """
+            attribute vec4 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            void main() {
+                gl_Position = aPos;
+                vUv = aUv;
+            }
+            """.trimIndent()
+        )
+        val fs = compileShader(
+            GLES20.GL_FRAGMENT_SHADER,
+            """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES uTex;
+            varying vec2 vUv;
+            void main() {
+                gl_FragColor = texture2D(uTex, vUv);
+            }
+            """.trimIndent()
+        )
+        program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vs)
+        GLES20.glAttachShader(program, fs)
+        GLES20.glLinkProgram(program)
+        aPos = GLES20.glGetAttribLocation(program, "aPos")
+        aUv = GLES20.glGetAttribLocation(program, "aUv")
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        viewportW = width.coerceAtLeast(1)
+        viewportH = height.coerceAtLeast(1)
+        GLES20.glViewport(0, 0, viewportW, viewportH)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val session = getSession() ?: return
+        try {
+            val rotation = activity.windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_90
+            session.setDisplayGeometry(rotation, (viewportW / 2).coerceAtLeast(1), viewportH)
+            session.setCameraTextureName(texId)
+            val frame: Frame = session.update()
+            if (frame.hasDisplayGeometryChanged()) {
+                frame.transformCoordinates2d(
+                    Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+                    quadCoords,
+                    Coordinates2d.TEXTURE_NORMALIZED,
+                    texUv
+                )
+            } else {
+                frame.transformCoordinates2d(
+                    Coordinates2d.VIEW_NORMALIZED,
+                    ndcUv,
+                    Coordinates2d.TEXTURE_NORMALIZED,
+                    texUv
+                )
+            }
+
+            // Draw the exact same ARCore camera feed into Left Eye & Right Eye viewports
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+
+            quadCoords.position(0)
+            texUv.position(0)
+            GLES20.glEnableVertexAttribArray(aPos)
+            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quadCoords)
+            GLES20.glEnableVertexAttribArray(aUv)
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, texUv)
+
+            val halfW = viewportW / 2
+            GLES20.glViewport(0, 0, halfW, viewportH)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            GLES20.glViewport(halfW, 0, viewportW - halfW, viewportH)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            GLES20.glDisableVertexAttribArray(aPos)
+            GLES20.glDisableVertexAttribArray(aUv)
+
+            // Push true 6-DOF ARCore pose to WebView at up to ~60 Hz
+            val now = System.currentTimeMillis()
+            if (now - lastPoseMs >= 16L) {
+                lastPoseMs = now
+                val cam = frame.camera
+                val pose = cam.pose
+                val t = pose.translation
+                val q = pose.rotationQuaternion
+                val tracking = cam.trackingState == TrackingState.TRACKING
+                cam.getProjectionMatrix(projMatrix, 0, 0.05f, 320f)
+                val fovY = Math.toDegrees(2.0 * atan(1.0 / projMatrix[5].coerceAtLeast(0.1f))).toFloat()
+                val js = String.format(
+                    Locale.US,
+                    "window.__arcorePose && window.__arcorePose(%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%b,%.2f);",
+                    t[0], t[1], t[2], q[0], q[1], q[2], q[3], tracking, fovY
+                )
+                onPose(js)
+            }
+        } catch (_: Throwable) {
+            // Skip frame if session is pausing/resuming
+        }
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val sh = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(sh, src)
+        GLES20.glCompileShader(sh)
+        return sh
+    }
+
+    private fun floatBufferOf(vararg vals: Float): FloatBuffer {
+        return ByteBuffer.allocateDirect(vals.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply { put(vals); position(0) }
+    }
+}

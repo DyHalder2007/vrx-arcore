@@ -1,0 +1,203 @@
+package com.vrx.arcorebridge
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.http.SslError
+import android.opengl.GLSurfaceView
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
+import com.google.ar.core.Session
+
+/**
+ * Native Android ARCore 6-DOF Pose Bridge for VR-X.
+ * Bottom layer: GLSurfaceView running ARCore side-by-side stereo passthrough at 60 FPS.
+ * Top layer: Transparent full-screen WebView running VR-X with `?arcore=1`.
+ */
+class MainActivity : AppCompatActivity() {
+
+    private val prefs by lazy { getSharedPreferences("vrx_arcore", MODE_PRIVATE) }
+    private lateinit var glView: GLSurfaceView
+    private lateinit var webView: WebView
+    private var session: Session? = null
+    private var installRequested = false
+
+    private val defaultUrl: String
+        get() = "http" + "://127.0.0.1:8080/?arcore=1"
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemUi()
+
+        val root = FrameLayout(this)
+
+        // 1. Native ARCore stereo passthrough layer (bottom)
+        glView = GLSurfaceView(this).apply {
+            preserveEGLContextOnPause = true
+            setEGLContextClientVersion(2)
+            setRenderer(StereoPassthroughRenderer(this@MainActivity, { session }) { js ->
+                webView.post { webView.evaluateJavascript(js, null) }
+            })
+            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        }
+        root.addView(glView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // 2. Transparent VR-X WebView layer (top)
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                cacheMode = WebSettings.LOAD_DEFAULT
+            }
+            webViewClient = object : WebViewClient() {
+                // Allow VR-X's self-signed HTTPS cert on local Wi-Fi / Hotspot
+                @SuppressLint("WebViewClientOnReceivedSslError")
+                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                    handler?.proceed()
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    request?.grant(request.resources)
+                }
+            }
+        }
+        root.addView(webView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Small corner gear button to switch between USB loopback and Wi-Fi HTTPS server address
+        val urlBtn = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_manage)
+            setBackgroundColor(Color.argb(120, 12, 20, 36))
+            setColorFilter(Color.WHITE)
+            setOnClickListener { promptServerUrl() }
+        }
+        val btnParams = FrameLayout.LayoutParams(88, 88, Gravity.TOP or Gravity.START).apply {
+            setMargins(18, 18, 0, 0)
+        }
+        root.addView(urlBtn, btnParams)
+
+        setContentView(root)
+        ensureCameraPermission()
+        loadVrxUrl(savedUrl())
+    }
+
+    private fun savedUrl(): String {
+        return prefs.getString("server_url", defaultUrl) ?: defaultUrl
+    }
+
+    private fun loadVrxUrl(raw: String) {
+        val trimmed = raw.trim().ifEmpty { defaultUrl }
+        val finalUrl = if (trimmed.contains("arcore=1")) trimmed
+        else if (trimmed.contains("?")) "$trimmed&arcore=1"
+        else "$trimmed?arcore=1"
+        prefs.edit().putString("server_url", finalUrl).apply()
+        webView.loadUrl(finalUrl)
+    }
+
+    private fun promptServerUrl() {
+        val input = EditText(this).apply {
+            setText(savedUrl())
+            hint = "USB port 8080 or Wi-Fi HTTPS port 8443"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("VR-X Server URL")
+            .setMessage("Enter the VR-X address printed by node server.js (USB port 8080 or Wi-Fi HTTPS port 8443).")
+            .setView(input)
+            .setPositiveButton("Connect") { _, _ -> loadVrxUrl(input.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun ensureCameraPermission() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 101)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemUi()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        if (session == null) {
+            try {
+                when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
+                        installRequested = true
+                        return
+                    }
+                    ArCoreApk.InstallStatus.INSTALLED -> Unit
+                }
+                session = Session(this).apply {
+                    configure(Config(this).apply {
+                        focusMode = Config.FocusMode.AUTO
+                        updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                        planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                    })
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this, "ARCore unavailable: ${e.message}", Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        try {
+            session?.resume()
+            glView.onResume()
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        glView.onPause()
+        session?.pause()
+    }
+
+    override fun onDestroy() {
+        session?.close()
+        session = null
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemUi() {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            )
+    }
+}
