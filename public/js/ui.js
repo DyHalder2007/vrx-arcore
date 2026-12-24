@@ -228,6 +228,11 @@ export class Gaze {
     this.snapGrid = true;      // soft height & 15-deg angle snap when dragging windows
     this.pinIntercept = null;  // optional wall-pin callback (dir) => bool when clicking empty space
     this.primary = this.head;  // the pointer that last acted (its hover/hit are exposed below)
+    this._visibleTargets = []; // reused per-frame arrays/pools to avoid GC churn
+    this._snapCands = [];
+    this._snapPool = [];
+    this._rayHits = [];
+    this._snapHit = { object: null, distance: 0, point: new THREE.Vector3(), uv: null };
   }
 
   // Compatibility: the "current" pointer's state, as apps read it.
@@ -380,15 +385,25 @@ export class Gaze {
   }
 
   // Small selectable things, with their world-space bounding spheres (for the magnet).
+  // Reuses pooled candidate objects to avoid per-frame Vector3/object GC allocations.
   snapCandidates(list) {
-    const out = [];
-    for (const t of list) {
+    const out = this._snapCands;
+    const pool = this._snapPool;
+    out.length = 0;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
       const g = t.userData.gaze;
       if (!g.onSelect || g.noSnap || !t.geometry) continue;
       if (!t.geometry.boundingSphere) t.geometry.computeBoundingSphere();
       _s.copy(t.geometry.boundingSphere).applyMatrix4(t.matrixWorld);
       if (_s.radius > SNAP.maxRadius || _s.radius <= 0) continue;
-      out.push({ t, c: _s.center.clone(), r: _s.radius });
+      let item = pool[n];
+      if (!item) { item = { t: null, c: new THREE.Vector3(), r: 0 }; pool[n] = item; }
+      item.t = t;
+      item.c.copy(_s.center);
+      item.r = _s.radius;
+      out[n++] = item;
     }
     return out;
   }
@@ -397,31 +412,43 @@ export class Gaze {
   // magnet zone > whatever the ray hits (for depth).
   pick(p, list, cands, dt) {
     this.ray.set(_o, p.dir);
-    const hits = this.ray.intersectObjects(list, false);
+    const hits = this._rayHits;
+    hits.length = 0;
+    this.ray.intersectObjects(list, false, hits);
     const direct = hits[0] || null;
+    const directLimit = direct ? direct.distance + 0.06 : Infinity;
     const magnetic = p.isHand;
     const tune = p.id === 'tracker' ? SNAP.tracker : SNAP.hand;
-    const angOf = (cd) => p.dir.angleTo(_v.copy(cd.c).sub(_o));
-    const sizeOf = (cd) => Math.asin(Math.min(1, cd.r / Math.max(0.05, _v.copy(cd.c).sub(_o).length())));
-    const inFront = (cd) => !direct || _v.copy(cd.c).sub(_o).length() <= direct.distance + 0.06;
 
     let target = null;
     let hit = null;
     let snapCd = null;
     // 1. keep the lock while we're still close
     if (magnetic && p.locked) {
-      const cd = cands.find((x) => x.t === p.locked);
+      let cd = null;
+      for (let i = 0; i < cands.length; i++) { if (cands[i].t === p.locked) { cd = cands[i]; break; } }
       const otherButton = direct && direct.object !== p.locked && selectable(direct.object);
-      if (cd && !otherButton && inFront(cd) && angOf(cd) < sizeOf(cd) * 0.8 + tune.hold) { target = cd.t; snapCd = cd; }
+      if (cd && !otherButton) {
+        const dist = _v.copy(cd.c).sub(_o).length();
+        if (dist <= directLimit) {
+          const ang = p.dir.angleTo(_v);
+          const sz = Math.asin(Math.min(1, cd.r / Math.max(0.05, dist)));
+          if (ang < sz * 0.8 + tune.hold) { target = cd.t; snapCd = cd; }
+        }
+      }
     }
     // 2. pointing straight at a button
     if (!target && direct && selectable(direct.object)) { target = direct.object; hit = direct; }
     // 3. the magnet: nearest button whose edge is within reach
     if (magnetic && !target) {
       let best = Infinity;
-      for (const cd of cands) {
-        const gap = angOf(cd) - sizeOf(cd) * 0.7;
-        if (gap < tune.grab && gap < best && inFront(cd)) { best = gap; snapCd = cd; }
+      for (let i = 0; i < cands.length; i++) {
+        const cd = cands[i];
+        const dist = _v.copy(cd.c).sub(_o).length();
+        if (dist > directLimit) continue;
+        const sz = Math.asin(Math.min(1, cd.r / Math.max(0.05, dist)));
+        const gap = p.dir.angleTo(_v) - sz * 0.7;
+        if (gap < tune.grab && gap < best) { best = gap; snapCd = cd; }
       }
       if (snapCd) target = snapCd.t;
     }
@@ -429,8 +456,18 @@ export class Gaze {
     if (!target && direct) { target = direct.object; hit = direct; }
 
     if (target && !hit) {
-      const directOnIt = hits.find((h) => h.object === target);
-      hit = directOnIt || { object: target, distance: _v.copy(snapCd.c).sub(_o).length(), point: snapCd.c.clone(), uv: null };
+      let directOnIt = null;
+      for (let i = 0; i < hits.length; i++) { if (hits[i].object === target) { directOnIt = hits[i]; break; } }
+      if (directOnIt) {
+        hit = directOnIt;
+      } else {
+        const sh = this._snapHit;
+        sh.object = target;
+        sh.distance = _v.copy(snapCd.c).sub(_o).length();
+        sh.point.copy(snapCd.c);
+        sh.uv = null;
+        hit = sh;
+      }
     }
     const lockedNow = selectable(target) ? target : null;
     if (lockedNow && lockedNow !== p.locked && p.isHand && navigator.vibrate) navigator.vibrate(6);
@@ -455,10 +492,13 @@ export class Gaze {
     // Which pointers are live: Stage 3 UDP 5005 tracker, tracked hands, otherwise your head.
     const hands = this.hand ? this.hand.list : [];
     const trackerOn = !this.handsOff && !!(this.tracker && this.tracker.active);
-    this.usingHand = !this.handsOff && (trackerOn || hands.some((h) => h.active));
+    let anyHandActive = false;
+    for (let i = 0; i < hands.length; i++) { if (hands[i] && hands[i].active) { anyHandActive = true; break; } }
+    this.usingHand = !this.handsOff && (trackerOn || anyHandActive);
     this.head.active = !this.usingHand;
     if (this.head.active) cam.getWorldDirection(this.head.dir);
-    this.handPointers.forEach((p, i) => {
+    for (let i = 0; i < this.handPointers.length; i++) {
+      const p = this.handPointers[i];
       const h = hands[i];
       const on = !this.handsOff && !!(h && h.active);
       if (!on && p.active) { p.hovered = null; p.locked = null; p.hit = null; }
@@ -466,7 +506,7 @@ export class Gaze {
       p.active = on;
       p.src = h || null;
       if (on) p.dir.copy(h.dir);
-    });
+    }
     const tp = this.trackerPointer;
     if (!trackerOn && tp.active) { tp.hovered = null; tp.locked = null; tp.hit = null; }
     if (trackerOn && !tp.active) tp.aim.copy(this.tracker.dir);
@@ -481,7 +521,8 @@ export class Gaze {
     }
 
     // Targets that can be pointed at this frame.
-    const list = [];
+    const list = this._visibleTargets;
+    list.length = 0;
     for (const t of this.targets) {
       const g = t.userData.gaze;
       if (!isShown(t)) continue;
@@ -489,7 +530,9 @@ export class Gaze {
       if (g.enabled && !g.enabled()) continue;
       list.push(t);
     }
-    const cands = this.snapCandidates(list);
+    // Only compute magnetic snap spheres when a hand or laser pointer is active.
+    const cands = this.usingHand ? this.snapCandidates(list) : this._snapCands;
+    if (!this.usingHand) cands.length = 0;
 
     for (const p of this.pointers) {
       p.progress = 0;

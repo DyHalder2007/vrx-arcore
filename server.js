@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 
 // .env next to this file (KEY=value lines): ANTHROPIC_API_KEY, JARVIS_MODEL, PORT ...
@@ -46,6 +47,10 @@ const MIME = {
   '.webm': 'video/webm',
   '.geojson': 'application/geo+json',
 };
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg', '.txt', '.geojson', '.wasm']);
+const gzipCache = new Map(); // filePath -> { mtimeMs, buf }
+let gzipCacheBytes = 0;
+const GZIP_CACHE_MAX_BYTES = 25 * 1024 * 1024;
 
 function localIPs() {
   return Object.values(os.networkInterfaces())
@@ -165,9 +170,10 @@ function serveStatic(req, res) {
     }
     // Big files that never change (hand-tracking model, wasm, three.js, icons, panoramas,
     // videos, ARC textures) are cached; the app's own code is always fetched fresh.
+    const ext = path.extname(filePath).toLowerCase();
     const stable = /^\/(vendor|assets|media|textures|geo)\//.test(urlPath);
     const headers = {
-      'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': stable ? 'public, max-age=604800' : 'no-store',
       'Accept-Ranges': 'bytes',
     };
@@ -183,6 +189,35 @@ function serveStatic(req, res) {
       res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
       if (req.method === 'HEAD') { res.end(); return; }
       fs.createReadStream(filePath, { start, end }).on('error', () => res.destroy()).pipe(res);
+      return;
+    }
+    // Fast gzip compression for JS/HTML/CSS/JSON/WASM/GeoJSON over Wi-Fi (~70-80% smaller).
+    const canGzip = req.method === 'GET' && st.size >= 1024 && COMPRESSIBLE.has(ext) && /\bgzip\b/i.test(req.headers['accept-encoding'] || '');
+    if (canGzip) {
+      const cached = stable ? gzipCache.get(filePath) : null;
+      if (cached && cached.mtimeMs === st.mtimeMs) {
+        res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Content-Length': cached.buf.length });
+        res.end(cached.buf);
+        return;
+      }
+      if (stable && st.size <= 8 * 1024 * 1024) {
+        fs.readFile(filePath, (rErr, data) => {
+          if (rErr) { res.destroy(); return; }
+          zlib.gzip(data, { level: 6 }, (zErr, gz) => {
+            if (zErr) { res.destroy(); return; }
+            if (gzipCacheBytes + gz.length <= GZIP_CACHE_MAX_BYTES) {
+              if (cached) gzipCacheBytes -= cached.buf.length;
+              gzipCache.set(filePath, { mtimeMs: st.mtimeMs, buf: gz });
+              gzipCacheBytes += gz.length;
+            }
+            res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Content-Length': gz.length });
+            res.end(gz);
+          });
+        });
+        return;
+      }
+      res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+      fs.createReadStream(filePath).on('error', () => res.destroy()).pipe(zlib.createGzip({ level: 1 })).pipe(res);
       return;
     }
     res.writeHead(200, { ...headers, 'Content-Length': st.size });

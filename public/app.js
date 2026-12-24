@@ -792,7 +792,6 @@ function initThree() {
   // are farther from you than its middle, so per-piece distance drew the glass over the icons and
   // thumbnails near its edges. Inside one window, pieces go back → front (the glass, then what's on it).
   const _sortP = new THREE.Vector3();
-  const _sortM = new THREE.Matrix4();
   const sortInfo = (item) => {
     const o = item.object;
     const u = o.userData;
@@ -800,13 +799,16 @@ function initThree() {
     u._sortF = frameNo;
     let top = o;
     while (top.parent && top.parent !== world && top.parent !== scene && top.parent !== camera && !top.parent.isScene) top = top.parent;
-    u._sortTop = top.id;
-    u._sortD = _sortP.setFromMatrixPosition(top.matrixWorld).lengthSq();
-    if (top === o) u._sortZ = 0;
-    else {
-      _sortM.copy(top.matrixWorld).invert();
-      u._sortZ = _sortP.setFromMatrixPosition(o.matrixWorld).applyMatrix4(_sortM).z;
+    const tu = top.userData;
+    if (tu._sortTopF !== frameNo) {
+      tu._sortTopF = frameNo;
+      tu._sortD = _sortP.setFromMatrixPosition(top.matrixWorld).lengthSq();
+      if (!tu._sortInvM) tu._sortInvM = new THREE.Matrix4();
+      tu._sortInvM.copy(top.matrixWorld).invert();
     }
+    u._sortTop = top.id;
+    u._sortD = tu._sortD;
+    u._sortZ = top === o ? 0 : _sortP.setFromMatrixPosition(o.matrixWorld).applyMatrix4(tu._sortInvM).z;
     return u;
   };
   renderer.setTransparentSort((a, b) => {
@@ -819,54 +821,55 @@ function initThree() {
     return z !== 0 ? z : a.id - b.id;
   });
 
-  // Passthrough: the camera feed as a full-viewport quad. Its shader also cuts the immersion
-  // portal: pixels whose view direction is inside the portal show the environment instead.
-  videoTex = new THREE.VideoTexture(els.video);
-  videoTex.colorSpace = THREE.NoColorSpace;
-  videoTex.minFilter = THREE.LinearFilter;
-  videoTex.magFilter = THREE.LinearFilter;
-  videoTex.generateMipmaps = false;
-  // Only upload camera frames to GPU when a genuinely new video frame arrives (saves 50-67% GPU bandwidth).
-  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-    videoTex.update = () => {};
-    const onCamFrame = () => {
-      if (cameraEnabled && els.video.readyState >= 2) videoTex.needsUpdate = true;
-      els.video.requestVideoFrameCallback(onCamFrame);
-    };
-    els.video.requestVideoFrameCallback(onCamFrame);
-  }
-  bgScene = new THREE.Scene();
-  bgMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
-    transparent: true, depthTest: false, depthWrite: false,
-    uniforms: {
-      uMap: { value: videoTex }, uRepeat: { value: new THREE.Vector2(1, 1) }, uOffset: { value: new THREE.Vector2() },
-      uInvProj: { value: new THREE.Matrix4() }, uCamRot: { value: new THREE.Matrix3() },
-      uPortal: { value: new THREE.Vector3(0, 0, -1) }, uRadius: { value: -1 },
-    },
-    vertexShader: /* glsl */`
-      varying vec2 vUv; varying vec2 vNdc;
-      void main(){ vUv = uv; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); vNdc = p.xy / p.w; gl_Position = p; }`,
-    fragmentShader: /* glsl */`
-      uniform sampler2D uMap; uniform vec2 uRepeat, uOffset; uniform mat4 uInvProj; uniform mat3 uCamRot;
-      uniform vec3 uPortal; uniform float uRadius;
-      varying vec2 vUv; varying vec2 vNdc;
-      void main(){
-        vec3 col = texture2D(uMap, vUv * uRepeat + uOffset).rgb;
-        float e = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-        float edge = smoothstep(0.0, 0.05, e);
-        if (uRadius < 0.0) { gl_FragColor = vec4(col * edge, 1.0); return; }
-        vec4 v = uInvProj * vec4(vNdc, 1.0, 1.0);
-        vec3 dir = normalize(uCamRot * (v.xyz / v.w));
-        float ang = acos(clamp(dot(dir, uPortal), -1.0, 1.0));
-        float f = 0.22;
-        float room = smoothstep(uRadius - f, uRadius + f, ang);
-        float rim = 1.0 - abs(room * 2.0 - 1.0);
-        col = mix(col, vec3(0.75, 0.9, 1.0), rim * 0.45);
-        gl_FragColor = vec4(col, edge * max(room, rim * 0.6));
-      }`,
-  }));
-  bgScene.add(bgMesh);
+  // Passthrough: in ARCore mode the native GL layer renders the camera, so skip VideoTexture & bgScene.
   bgCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  if (!ARCORE_MODE) {
+    videoTex = new THREE.VideoTexture(els.video);
+    videoTex.colorSpace = THREE.NoColorSpace;
+    videoTex.minFilter = THREE.LinearFilter;
+    videoTex.magFilter = THREE.LinearFilter;
+    videoTex.generateMipmaps = false;
+    // Only upload camera frames to GPU when a genuinely new video frame arrives (saves 50-67% GPU bandwidth).
+    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+      videoTex.update = () => {};
+      const onCamFrame = () => {
+        if (cameraEnabled && els.video.readyState >= 2) videoTex.needsUpdate = true;
+        els.video.requestVideoFrameCallback(onCamFrame);
+      };
+      els.video.requestVideoFrameCallback(onCamFrame);
+    }
+    bgScene = new THREE.Scene();
+    bgMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      transparent: true, depthTest: false, depthWrite: false,
+      uniforms: {
+        uMap: { value: videoTex }, uRepeat: { value: new THREE.Vector2(1, 1) }, uOffset: { value: new THREE.Vector2() },
+        uInvProj: { value: new THREE.Matrix4() }, uCamRot: { value: new THREE.Matrix3() },
+        uPortal: { value: new THREE.Vector3(0, 0, -1) }, uRadius: { value: -1 },
+      },
+      vertexShader: /* glsl */`
+        varying vec2 vUv; varying vec2 vNdc;
+        void main(){ vUv = uv; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); vNdc = p.xy / p.w; gl_Position = p; }`,
+      fragmentShader: /* glsl */`
+        uniform sampler2D uMap; uniform vec2 uRepeat, uOffset; uniform mat4 uInvProj; uniform mat3 uCamRot;
+        uniform vec3 uPortal; uniform float uRadius;
+        varying vec2 vUv; varying vec2 vNdc;
+        void main(){
+          vec3 col = texture2D(uMap, vUv * uRepeat + uOffset).rgb;
+          float e = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+          float edge = smoothstep(0.0, 0.05, e);
+          if (uRadius < 0.0) { gl_FragColor = vec4(col * edge, 1.0); return; }
+          vec4 v = uInvProj * vec4(vNdc, 1.0, 1.0);
+          vec3 dir = normalize(uCamRot * (v.xyz / v.w));
+          float ang = acos(clamp(dot(dir, uPortal), -1.0, 1.0));
+          float f = 0.22;
+          float room = smoothstep(uRadius - f, uRadius + f, ang);
+          float rim = 1.0 - abs(room * 2.0 - 1.0);
+          col = mix(col, vec3(0.75, 0.9, 1.0), rim * 0.45);
+          gl_FragColor = vec4(col, edge * max(room, rim * 0.6));
+        }`,
+    }));
+    bgScene.add(bgMesh);
+  }
 
   overlayScene = new THREE.Scene();
   overlayMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthTest: false, depthWrite: false });
@@ -1107,6 +1110,7 @@ const _camRot = new THREE.Matrix3();
 const _invProj = new THREE.Matrix4();
 const _wq = new THREE.Quaternion();
 const _size = new THREE.Vector2();
+const _handCam = { tanHalfV: 0.6, aspect: 1 };
 
 let frameNo = 0;      // counts frames (the transparent sort caches distances per frame)
 function loop(now) {
@@ -1160,7 +1164,7 @@ function loop(now) {
   let vAspect = eyeAspect;
   let tanHalfV = 0.6;
   let ry = 1;
-  const bu = bgMesh.material.uniforms;
+  const bu = bgMesh ? bgMesh.material.uniforms : null;
   if (ARCORE_MODE) {
     if (window.VRXNative && typeof window.VRXNative.setCameraLayout === 'function') {
       const eyeFrac = eyeW / Math.max(1, W);
@@ -1212,22 +1216,21 @@ function loop(now) {
   // Stage 3 UDP tracker + hands.
   tracker.update(dt);
   if (cameraEnabled) {
-    const handCam = ARCORE_MODE
-      ? { tanHalfV: Math.tan((camera.fov / 2) * D2R), aspect: eyeAspect }
-      : { tanHalfV, aspect: vAspect };
-    hands.update(dt, handCam, immersion.value);
+    if (ARCORE_MODE) { _handCam.tanHalfV = Math.tan((camera.fov / 2) * D2R); _handCam.aspect = eyeAspect; }
+    else { _handCam.tanHalfV = tanHalfV; _handCam.aspect = vAspect; }
+    hands.update(dt, _handCam, immersion.value);
   }
   gaze.update(dt);
   ctx.home.update(t, dt);
   ctx.dock.update(t, dt);
-  for (const a of Object.values(apps)) a.update(t, dt);
+  for (const id in apps) apps[id].update(t, dt);
   updateAllPanelCurves(ctx);
   ctx.jarvis.update(t, dt);
   toast.update(dt);
   _wq.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, anchorYaw); // environment frame: never follows you
   if (immersion.value > 0.001) env.update(t, dt, _wq);
 
-  if (!ARCORE_MODE) {
+  if (bu) {
     bu.uPortal.value.copy(portalLocal).applyQuaternion(_wq);
     bu.uRadius.value = portalRadius(immersion.value);
     _camRot.setFromMatrix4(camera.matrixWorld);
@@ -1269,14 +1272,14 @@ function renderEyeLayers(cam) {
     renderer.render(env.scene, cam);
     renderer.toneMapping = THREE.NoToneMapping;
   }
-  if (cameraEnabled && stream && immersion.value < 0.999) {
+  if (bgMesh && cameraEnabled && stream && immersion.value < 0.999) {
     if (immersion.value > 0.001) {
       bgMesh.material.uniforms.uInvProj.value.copy(_invProj.copy(cam.projectionMatrix).invert());
     }
     renderer.render(bgScene, bgCam);
   }
   if (overlayMat.opacity > 0.001) renderer.render(overlayScene, bgCam);
-  renderer.clearDepth();
+  if (immersion.value > 0.001) renderer.clearDepth();
   renderer.render(scene, cam);
 }
 
