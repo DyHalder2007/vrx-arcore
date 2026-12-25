@@ -271,13 +271,13 @@ export class Hands {
     const p = d.pts;
     const a = this.cam.aspect;
     const dist = (i, j) => Math.hypot((p[i][0] - p[j][0]) * a, p[i][1] - p[j][1]);
-    // 3D Euclidean distance prevents false pinches when hand turns sideways in 2D projection
-    const dist3 = (i, j) => Math.hypot((p[i][0] - p[j][0]) * a, p[i][1] - p[j][1], ((p[i][2] || 0) - (p[j][2] || 0)) * 0.65);
+    // Balanced 3D pinch distance: rejects sideways false pinches without missing real taps
+    const dist3 = (i, j) => Math.hypot((p[i][0] - p[j][0]) * a, p[i][1] - p[j][1], ((p[i][2] || 0) - (p[j][2] || 0)) * 0.35);
     // Tilt-proof palm scale: uses both wrist->middle and knuckle-width so tilting your hand never causes false pinches
     const palm = Math.max(1e-3, dist(0, 9), dist(5, 17) * 1.15);
     const rawPinchRatio = dist3(4, 8) / palm;
     const wasActive = h.active;
-    h.smoothPinchRatio = wasActive ? (h.smoothPinchRatio * 0.42 + rawPinchRatio * 0.58) : rawPinchRatio;
+    h.smoothPinchRatio = wasActive ? (h.smoothPinchRatio * 0.38 + rawPinchRatio * 0.62) : rawPinchRatio;
     const pinchRatio = h.smoothPinchRatio;
     h.active = true;
     h.lastSeen = now;
@@ -286,19 +286,19 @@ export class Hands {
     h.side = d.side || h.side;
     // Record headset pose at frame-capture time (~latencyMs ago) to cancel head-turn cursor swim
     this.samplePoseAt(now - (this.nativeMode ? 22 : this.latencyMs), h.captureQuat);
-    // Tight 3D pinch distance with 2-frame debounce + wide release hysteresis (Vision-Pro crispness)
-    const pinchClosing = (h.prevPinchRatio - pinchRatio) / Math.max(dt, 0.01) > 2.0;
+    // Crisp pinch onset with 2-frame debounce + wide release hysteresis so drags never drop
+    const pinchClosing = (h.prevPinchRatio - pinchRatio) / Math.max(dt, 0.01) > 1.8;
     h.prevPinchRatio = pinchRatio;
-    h.pinchTarget = Math.min(1, Math.max(0, (0.44 - pinchRatio) / 0.21));
+    h.pinchTarget = Math.min(1, Math.max(0, (0.46 - pinchRatio) / 0.21));
     if (!h.pinching) {
-      const below = pinchRatio < 0.23 || (pinchRatio < 0.26 && pinchClosing);
+      const below = pinchRatio < 0.25 || (pinchRatio < 0.28 && pinchClosing);
       h.pinchHoldFrames = below ? (h.pinchHoldFrames + 1) : 0;
-      if (h.pinchHoldFrames >= 2 || pinchRatio < 0.17) {
+      if (h.pinchHoldFrames >= 2 || pinchRatio < 0.19) {
         h.pinchHoldFrames = 0;
         h.pinchFreezeUntil = now + PINCH_FREEZE_MS;
         this.setPinch(h, true);
       }
-    } else if (pinchRatio > 0.36) {
+    } else if (pinchRatio > 0.38) {
       h.pinchHoldFrames = 0;
       this.setPinch(h, false);
     }
@@ -506,8 +506,9 @@ export class Hands {
     } else {
       br.line.visible = false;
     }
-    const g = 0.80 + h.pinch * 0.16;
-    br.lineMat.color.setRGB(g, g + 0.01, g + 0.02);
+    // Glow crisp cyan as you pinch so you feel the exact click threshold visually
+    if (h.pinching) br.lineMat.color.setRGB(0.39, 0.85, 1.0);
+    else br.lineMat.color.setRGB(0.80 - h.pinch * 0.35, 0.82 + h.pinch * 0.06, 0.86 + h.pinch * 0.14);
   }
 
   // Light-grey "hologram" hand: thin capsules for bones, small spheres for joints.

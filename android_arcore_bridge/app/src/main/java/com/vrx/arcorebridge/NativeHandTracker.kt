@@ -152,7 +152,7 @@ class NativeHandTracker(
 
             executor.execute {
                 try {
-                    val targetW = if (!currentOffload.isNullOrBlank()) 224 else 192
+                    val targetW = if (!currentOffload.isNullOrBlank()) 320 else 192
                     val step = (w / targetW).coerceAtLeast(1)
                     val dw = (w / step).coerceAtLeast(1)
                     val dh = (h / step).coerceAtLeast(1)
@@ -202,7 +202,7 @@ class NativeHandTracker(
                     // Path A: Laptop Offload (0% phone AI!)
                     if (!currentOffload.isNullOrBlank() && currentOffload != "webcam") {
                         jpegOut.reset()
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 60, jpegOut)
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 65, jpegOut)
                         val payload = jpegOut.toByteArray()
                         postOffloadFrame(currentOffload, payload)
                         return@execute
@@ -260,9 +260,8 @@ class NativeHandTracker(
     }
 
     private fun postOffloadFrame(urlStr: String, jpeg: ByteArray) {
-        var conn: HttpURLConnection? = null
         try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 if (this is HttpsURLConnection) {
                     sslSocketFactory = trustAllSsl
                     setHostnameVerifier { _, _ -> true }
@@ -271,16 +270,17 @@ class NativeHandTracker(
                 doOutput = true
                 connectTimeout = 400
                 readTimeout = 400
+                setRequestProperty("Connection", "keep-alive")
                 setRequestProperty("Content-Type", "image/jpeg")
                 setFixedLengthStreamingMode(jpeg.size)
             }
             conn.outputStream.use { it.write(jpeg) }
-            conn.responseCode // complete request so keep-alive pool reuses socket
-            try { conn.inputStream?.close() } catch (_: Throwable) {}
+            val code = conn.responseCode
+            // Drain and close stream WITHOUT calling disconnect() so Android reuses the TCP/TLS socket!
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            stream?.use { it.readBytes() }
         } catch (_: Throwable) {
             // Silently skip dropped frame if laptop hand server is momentarily busy
-        } finally {
-            conn?.disconnect()
         }
     }
 

@@ -369,6 +369,7 @@ function handleTracker(req, res, url) {
 // ---------------------------------------------------------------------------
 const HANDS_HTTP_PORT = Number(process.env.HANDS_HTTP_PORT) || 5006;
 const HANDS_UDP_PORT = Number(process.env.HANDS_UDP_PORT) || 5007;
+const handAgent = new http.Agent({ keepAlive: true, maxSockets: 2 });
 const handClients = new Set();
 let handWebcamLastAt = 0;
 let handOffloadAlive = false;
@@ -439,8 +440,8 @@ function handleHands(req, res, url) {
       const jpeg = Buffer.concat(chunks);
       if (!jpeg.length) { res.writeHead(400).end(); return; }
       const fwd = http.request({
-        host: '127.0.0.1', port: HANDS_HTTP_PORT, path: '/frame', method: 'POST', timeout: 350,
-        headers: { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length },
+        host: '127.0.0.1', port: HANDS_HTTP_PORT, path: '/frame', method: 'POST', timeout: 350, agent: handAgent,
+        headers: { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length, Connection: 'keep-alive' },
       }, (pyRes) => {
         let out = '';
         pyRes.on('data', (d) => { out += d; });
