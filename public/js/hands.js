@@ -106,15 +106,64 @@ export class Hands {
     this.g2d = this.grab.getContext('2d', { alpha: false });
     this.skeletons = this.list.map((h) => this.buildSkeleton(h.slot));
     this.bridges = this.list.map((h) => this.buildPinchBridge(h.slot));
+    this.laptopMode = 'off';
+    this.laptopEs = null;
+    this.laptopPoll = 0;
   }
 
   get active() { return this.list.some((h) => h.active); }
   get count() { return this.list.filter((h) => h.active).length; }
 
+  startLaptopBridge() {
+    if (this.laptopEs) return;
+    try {
+      const es = new EventSource('/hands/events');
+      es.onmessage = (ev) => {
+        if (!this.enabled) return;
+        try {
+          const dets = JSON.parse(ev.data);
+          this.feedNative(dets, this.laptopMode === 'webcam' ? 'Laptop-Webcam' : 'Laptop-AI');
+        } catch (_) {}
+      };
+      this.laptopEs = es;
+    } catch (_) {}
+    const poll = async () => {
+      try {
+        const r = await fetch('/hands/state', { cache: 'no-store' });
+        if (!r.ok) return;
+        const st = await r.json();
+        const mode = st.mode || 'off';
+        if (mode !== this.laptopMode) {
+          this.laptopMode = mode;
+          const native = window.VRXNative;
+          if (mode === 'webcam') {
+            this.nativeMode = true;
+            this.status = 'ready';
+            this.delegate = 'Laptop-Webcam';
+            if (native && typeof native.setHandOffload === 'function') native.setHandOffload('webcam');
+            this.ctx.toast('💻 Laptop 60Hz Webcam Hands ON (0% phone load)', 2400);
+          } else if (mode === 'offload') {
+            this.nativeMode = true;
+            this.status = 'ready';
+            this.delegate = 'Laptop-AI';
+            if (native && typeof native.setHandOffload === 'function') native.setHandOffload(`${location.origin}/hands/frame`);
+            this.ctx.toast('💻 Laptop Hand Offload ON (0% phone AI)', 2400);
+          } else {
+            if (native && typeof native.setHandOffload === 'function') native.setHandOffload('');
+            this.delegate = this.nativeMode ? 'ARCore-CPU' : (this.delegate || 'CPU');
+          }
+        }
+      } catch (_) {}
+    };
+    poll();
+    this.laptopPoll = setInterval(poll, 4000);
+  }
+
   setEnabled(on) {
     this.enabled = !!on;
+    if (this.enabled) this.startLaptopBridge();
     if (this.enabled && !this.nativeMode && (this.status === 'off' || this.status === 'error')) this.start();
-    if (this.enabled && this.nativeMode) { this.status = 'ready'; this.delegate = 'ARCore-Native'; }
+    if (this.enabled && this.nativeMode) { this.status = 'ready'; this.delegate = this.laptopMode === 'webcam' ? 'Laptop-Webcam' : this.laptopMode === 'offload' ? 'Laptop-AI' : 'ARCore-CPU'; }
     if (!this.enabled) {
       this.inflight = false;
       for (const h of this.list) this.lose(h);
@@ -131,10 +180,10 @@ export class Hands {
     for (const b of this.bridges) b.group.visible = false;
   }
 
-  feedNative(dets) {
+  feedNative(dets, delegateLabel) {
     this.nativeMode = true;
     this.status = 'ready';
-    this.delegate = 'ARCore-Native';
+    this.delegate = delegateLabel || (this.laptopMode === 'webcam' ? 'Laptop-Webcam' : this.laptopMode === 'offload' ? 'Laptop-AI' : 'ARCore-CPU');
     if (!this.enabled) return;
     const now = performance.now();
     const dt = Math.max(0.01, Math.min(0.15, (now - (this.lastResultT || now - 45)) / 1000));
@@ -384,18 +433,6 @@ export class Hands {
         this.toLocal(h.cursor.x, h.cursor.y, h.local).normalize();
         // Head-rotation lag compensation: project using capture-time headset quaternion so head turns never swim
         h.dir.copy(h.local).applyQuaternion(h.captureQuat);
-      }
-      // Vision-Pro / Quest Palm-Up Quick Menu: hold open palm upright & steady for 0.45 s to toggle menu.
-      if (h.active && h.pose === 'OPEN_PALM' && h.pts && h.pts[9][1] < h.pts[0][1] - 0.06
-        && h.palm > 0.12 && Math.hypot(h.vx, h.vy) < 0.28 && !this.ctx.gaze.drag) {
-        h.palmHold = (h.palmHold || 0) + dt;
-        if (h.palmHold >= 0.45 && now > (this.palmCooldownUntil || 0)) {
-          h.palmHold = 0;
-          this.palmCooldownUntil = now + 1600;
-          if (this.ctx.onPalmMenu) this.ctx.onPalmMenu(h);
-        }
-      } else {
-        h.palmHold = 0;
       }
       this.updatePinchBridge(this.bridges[h.slot], h);
       this.updateSkeleton(this.skeletons[h.slot], h, dt, immersion);

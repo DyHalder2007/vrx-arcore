@@ -155,6 +155,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setHandOffload(url: String) {
+            handTracker.offloadUrl = url.trim().ifEmpty { null }
+        }
+
+        @JavascriptInterface
         fun setCameraLayout(scale: Float, eyeWidthFraction: Float) {
             renderer.cameraScale = scale.coerceIn(0.3f, 1.5f)
             renderer.eyeWFrac = eyeWidthFraction.coerceIn(0.2f, 0.5f)

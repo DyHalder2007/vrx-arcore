@@ -360,6 +360,110 @@ function handleTracker(req, res, url) {
   res.writeHead(404).end();
 }
 
+// ---------------------------------------------------------------------------
+// Laptop Offloaded Hand Tracking Bridge (0% phone AI load)
+//   - Phone Offload mode: phone POSTs tiny 224x168 JPEG to /hands/frame -> forwarded
+//     to local hand_server.py (127.0.0.1:5006/frame) -> pushed over /hands/events SSE.
+//   - USB Webcam mode: hand_server.py --webcam 0 streams 60 Hz JSON to UDP 5007 ->
+//     pushed immediately over /hands/events SSE.
+// ---------------------------------------------------------------------------
+const HANDS_HTTP_PORT = Number(process.env.HANDS_HTTP_PORT) || 5006;
+const HANDS_UDP_PORT = Number(process.env.HANDS_UDP_PORT) || 5007;
+const handClients = new Set();
+let handWebcamLastAt = 0;
+let handOffloadAlive = false;
+let handOffloadCheckedAt = 0;
+
+try {
+  const handUdp = dgram.createSocket('udp4');
+  handUdp.on('error', (err) => console.warn(`  [hands] UDP ${HANDS_UDP_PORT} skipped (${err.code || err.message})`));
+  handUdp.on('message', (buf) => {
+    const raw = buf.toString('utf8').trim();
+    if (!raw || raw[0] !== '[') return;
+    handWebcamLastAt = Date.now();
+    if (handClients.size) {
+      const payload = `data: ${raw}\n\n`;
+      for (const c of handClients) c.write(payload);
+    }
+  });
+  handUdp.bind(HANDS_UDP_PORT, '127.0.0.1', () => {
+    console.log(`  [hands] Laptop webcam UDP bridge ready on 127.0.0.1:${HANDS_UDP_PORT}`);
+  });
+} catch (err) {
+  console.warn(`  [hands] UDP init failed: ${err.message}`);
+}
+
+function checkHandOffloadHealth(cb) {
+  const now = Date.now();
+  if (now - handOffloadCheckedAt < 1500) return cb(handOffloadAlive);
+  handOffloadCheckedAt = now;
+  const req = http.get({ host: '127.0.0.1', port: HANDS_HTTP_PORT, path: '/health', timeout: 250 }, (r) => {
+    r.resume();
+    handOffloadAlive = r.statusCode === 200;
+    cb(handOffloadAlive);
+  });
+  req.on('error', () => { handOffloadAlive = false; cb(false); });
+  req.on('timeout', () => { req.destroy(); handOffloadAlive = false; cb(false); });
+}
+
+function handleHands(req, res, url) {
+  if (req.method === 'GET' && url.pathname === '/hands/state') {
+    if (Date.now() - handWebcamLastAt < 1200) {
+      return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        .end(JSON.stringify({ mode: 'webcam', clients: handClients.size }));
+    }
+    return checkHandOffloadHealth((alive) => {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        .end(JSON.stringify({ mode: alive ? 'offload' : 'off', clients: handClients.size }));
+    });
+  }
+  if (req.method === 'GET' && url.pathname === '/hands/events') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    req.socket.setTimeout(0);
+    req.socket.setNoDelay(true);
+    req.socket.setKeepAlive(true);
+    handClients.add(res);
+    const hb = setInterval(() => res.write(': hb\n\n'), 15000);
+    req.on('close', () => { clearInterval(hb); handClients.delete(res); });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/hands/frame') {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 256 * 1024) { req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const jpeg = Buffer.concat(chunks);
+      if (!jpeg.length) { res.writeHead(400).end(); return; }
+      const fwd = http.request({
+        host: '127.0.0.1', port: HANDS_HTTP_PORT, path: '/frame', method: 'POST', timeout: 350,
+        headers: { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length },
+      }, (pyRes) => {
+        let out = '';
+        pyRes.on('data', (d) => { out += d; });
+        pyRes.on('end', () => {
+          handOffloadAlive = true;
+          handOffloadCheckedAt = Date.now();
+          const trimmed = out.trim();
+          if (trimmed && trimmed[0] === '[' && handClients.size) {
+            const payload = `data: ${trimmed}\n\n`;
+            for (const c of handClients) c.write(payload);
+          }
+          res.writeHead(204).end();
+        });
+      });
+      fwd.on('error', () => { handOffloadAlive = false; res.writeHead(503).end(); });
+      fwd.on('timeout', () => { fwd.destroy(); res.writeHead(504).end(); });
+      fwd.end(jpeg);
+    });
+    return;
+  }
+  res.writeHead(404).end();
+}
+
 
 
 // ---------------------------------------------------------------------------
@@ -898,7 +1002,7 @@ function handle(req, res) {
   try { url = new URL(req.url, 'https://x'); } catch (_) { res.writeHead(400).end(); return; }
   if (url.pathname.startsWith('/signal/')) handleSignal(req, res, url);
   else if (url.pathname.startsWith('/tracker/')) handleTracker(req, res, url);
-
+  else if (url.pathname.startsWith('/hands/')) handleHands(req, res, url);
   else if (url.pathname.startsWith('/pc/')) handlePc(req, res, url);
   else if (url.pathname.startsWith('/jarvis')) handleJarvis(req, res, url);
   else if (url.pathname === '/rec/mp4') handleRec(req, res);

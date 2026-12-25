@@ -93,19 +93,10 @@ class StereoPassthroughRenderer(
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             uniform samplerExternalOES uTex;
-            uniform vec2 uTexel;
             uniform float uBoost;
             varying vec2 vUv;
             void main() {
-                vec3 c = texture2D(uTex, vUv).rgb;
-                vec3 n = texture2D(uTex, vUv + vec2(0.0, uTexel.y)).rgb;
-                vec3 s = texture2D(uTex, vUv - vec2(0.0, uTexel.y)).rgb;
-                vec3 e = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb;
-                vec3 w = texture2D(uTex, vUv - vec2(uTexel.x, 0.0)).rgb;
-                vec3 avg = 0.25 * (n + s + e + w);
-                vec3 mn = min(c, min(min(n, s), min(e, w)));
-                vec3 mx = max(c, max(max(n, s), max(e, w)));
-                vec3 col = clamp(c + (c - avg) * 0.40, mn, mx);
+                vec3 col = texture2D(uTex, vUv).rgb;
                 if (uBoost > 0.5) {
                     col = clamp(pow(max(col, vec3(0.0)), vec3(0.82)) * 1.38, 0.0, 1.0);
                 }
