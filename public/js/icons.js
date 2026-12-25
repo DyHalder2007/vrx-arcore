@@ -81,6 +81,11 @@ const ICONS = {
   roomMap: (c) => { s(c, 'M3.5 6.5 9 4l6 2.5L20.5 4v13.5L15 20l-6-2.5L3.5 20z'); s(c, 'M9 4v13.5M15 6.5V20'); },
   keyboard: (c) => { rrect(c, 2.5, 6, 19, 12, 2); s(c, 'M6 10h1.5M10 10h1.5M14 10h1.5M17.5 10h1M6 13.5h1.5M10 13.5h4M16.5 13.5h1.5'); },
   youtube: (c) => { rrect(c, 2.5, 5.5, 19, 13, 3.2); f(c, 'M10 9.2v5.6l5.2-2.8z'); },
+  pinWall: (c) => {
+    s(c, 'M12 3a5 5 0 0 1 5 5c0 3.8-5 8.8-5 8.8S7 11.8 7 8a5 5 0 0 1 5-5z');
+    circle(c, 12, 8, 1.8);
+    s(c, 'M4.5 20.5h15');
+  },
 };
 
 export const ICON_NAMES = Object.keys(ICONS);

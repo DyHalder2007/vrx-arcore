@@ -1,13 +1,14 @@
 // 3D Holographic J.A.R.V.I.S. Control Panel (Gemini-powered).
-// Features true stereo-depth counter-rotating cyan/blue/amber 3D rings around a glowing
-// "J.A.R.V.I.S." core, live transcript/reply readout, and one-tap voice/vision controls.
+// Displays the J.A.R.V.I.S. hologram artwork (assets/jarvis-core.jpg) brought to life
+// with true stereo-depth 3D counter-rotating rings, gyroscopic tilt, floating Z-parallax,
+// reactive audio/thinking pulse, live Gemini transcript readout, and 5 control buttons.
 import * as THREE from 'three';
 import {
-  makeWindow, pillButton, canvasPlane, placeInFront, Presence, font, fitText, damp,
+  makeWindow, pillButton, placeInFront, Presence, font, fitText, damp,
 } from '../ui.js';
 
 function makeArcRing(innerR, outerR, thetaStart, thetaLen, color, opacity, z) {
-  const geo = new THREE.RingGeometry(innerR, outerR, Math.max(12, Math.round(thetaLen * 18)), 1, thetaStart, thetaLen);
+  const geo = new THREE.RingGeometry(innerR, outerR, Math.max(16, Math.round(thetaLen * 20)), 1, thetaStart, thetaLen);
   const mat = new THREE.MeshBasicMaterial({
     color, transparent: true, opacity, side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
@@ -38,27 +39,45 @@ function makeTickRing(radius, count, len, width, color, opacity, z) {
 function buildJarvis3DCore() {
   const root = new THREE.Group();
 
-  // Layer 1 (z = 0.014): subtle outer blueprint halo + segmented cyan frame
+  // Base 3D hologram disc using the exact J.A.R.V.I.S. core image (assets/jarvis-core.jpg)
+  const texLoader = new THREE.TextureLoader();
+  const coreTex = texLoader.load('assets/jarvis-core.jpg');
+  coreTex.colorSpace = THREE.SRGBColorSpace;
+  coreTex.anisotropy = 8;
+
+  const imgDiscGeo = new THREE.CircleGeometry(0.215, 64);
+  const imgDiscMat = new THREE.MeshBasicMaterial({
+    map: coreTex, transparent: true, opacity: 0.96, side: THREE.DoubleSide,
+    depthWrite: false, toneMapped: false,
+  });
+  const imgDisc = new THREE.Mesh(imgDiscGeo, imgDiscMat);
+  imgDisc.position.z = 0.010;
+  root.add(imgDisc);
+
+  // Subtle holographic back-glow halo behind the image disc
+  const backGlow = makeArcRing(0.185, 0.232, 0, Math.PI * 2, 0x2ee6ff, 0.22, 0.004);
+  root.add(backGlow);
+
+  // Layer 1 (z = 0.024): outer segmented cyan holographic frame + 48 ticks (rotates CW)
   const outerRing = new THREE.Group();
-  outerRing.add(makeArcRing(0.188, 0.197, 0.15, Math.PI * 0.72, 0x62f2ff, 0.90, 0.014));
-  outerRing.add(makeArcRing(0.188, 0.197, Math.PI * 0.96, Math.PI * 0.62, 0x62f2ff, 0.85, 0.014));
-  outerRing.add(makeArcRing(0.188, 0.197, Math.PI * 1.68, Math.PI * 0.36, 0x38c9ff, 0.75, 0.014));
-  outerRing.add(makeArcRing(0.181, 0.185, 0, Math.PI * 2, 0x2299cc, 0.35, 0.012));
-  outerRing.add(makeTickRing(0.172, 48, 0.012, 0.0022, 0x7ef7ff, 0.55, 0.016));
+  outerRing.add(makeArcRing(0.204, 0.213, 0.12, Math.PI * 0.68, 0x67f5ff, 0.82, 0.024));
+  outerRing.add(makeArcRing(0.204, 0.213, Math.PI * 0.92, Math.PI * 0.58, 0x2ee6ff, 0.78, 0.024));
+  outerRing.add(makeArcRing(0.204, 0.213, Math.PI * 1.62, Math.PI * 0.34, 0x38bdf8, 0.68, 0.024));
+  outerRing.add(makeTickRing(0.194, 48, 0.011, 0.0020, 0x80f8ff, 0.45, 0.026));
   root.add(outerRing);
 
-  // Layer 2 (z = 0.028): thick luminous sky-blue energy band (counter-rotates)
+  // Layer 2 (z = 0.038): floating 3D sky-blue energy arc (counter-rotates + subtle 3D gyro tilt)
   const midBlueRing = new THREE.Group();
-  midBlueRing.add(makeArcRing(0.132, 0.162, -0.35, Math.PI * 1.38, 0x2ea8ff, 0.42, 0.028));
-  midBlueRing.add(makeArcRing(0.156, 0.164, -0.35, Math.PI * 1.38, 0x76e8ff, 0.78, 0.030));
-  midBlueRing.add(makeArcRing(0.130, 0.135, 0.3, Math.PI * 1.6, 0x4fd4ff, 0.65, 0.030));
+  midBlueRing.add(makeArcRing(0.150, 0.172, -0.35, Math.PI * 1.25, 0x38bdf8, 0.34, 0.038));
+  midBlueRing.add(makeArcRing(0.168, 0.174, -0.35, Math.PI * 1.25, 0x7ef7ff, 0.72, 0.040));
+  midBlueRing.add(makeArcRing(0.146, 0.150, 0.35, Math.PI * 1.50, 0x4fd4ff, 0.55, 0.040));
   root.add(midBlueRing);
 
-  // Layer 3 (z = 0.042): amber/gold telemetry arc + 5 glowing gold status dots
+  // Layer 3 (z = 0.052): amber/gold telemetry arc + 5 glowing gold orbital nodes
   const amberRing = new THREE.Group();
-  amberRing.add(makeArcRing(0.118, 0.125, Math.PI * 0.68, Math.PI * 0.52, 0xffbe3b, 0.92, 0.042));
-  amberRing.add(makeArcRing(0.125, 0.128, Math.PI * 0.35, Math.PI * 0.30, 0xffe066, 0.75, 0.042));
-  const dotGeo = new THREE.CircleGeometry(0.0045, 12);
+  amberRing.add(makeArcRing(0.126, 0.133, Math.PI * 0.68, Math.PI * 0.52, 0xffbe3b, 0.90, 0.052));
+  amberRing.add(makeArcRing(0.133, 0.136, Math.PI * 0.35, Math.PI * 0.28, 0xffe066, 0.72, 0.052));
+  const dotGeo = new THREE.CircleGeometry(0.0046, 12);
   const dotMat = new THREE.MeshBasicMaterial({
     color: 0xffd94a, transparent: true, opacity: 0.95,
     blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
@@ -66,33 +85,20 @@ function buildJarvis3DCore() {
   for (let i = 0; i < 5; i++) {
     const a = Math.PI * (0.38 + i * 0.065);
     const dot = new THREE.Mesh(dotGeo, dotMat);
-    dot.position.set(Math.cos(a) * 0.128, Math.sin(a) * 0.128, 0.044);
+    dot.position.set(Math.cos(a) * 0.136, Math.sin(a) * 0.136, 0.054);
     amberRing.add(dot);
   }
   root.add(amberRing);
 
-  // Layer 4 (z = 0.054): crisp inner white-cyan glowing ring + fine ticks
+  // Layer 4 (z = 0.064): crisp inner holographic energy ring + 3D radar scan sweep
   const innerRing = new THREE.Group();
-  innerRing.add(makeArcRing(0.098, 0.106, 0, Math.PI * 2, 0xa8fbff, 0.92, 0.054));
-  innerRing.add(makeArcRing(0.088, 0.092, 0.2, Math.PI * 1.5, 0x48d6ff, 0.55, 0.050));
-  innerRing.add(makeTickRing(0.074, 24, 0.008, 0.0018, 0x5be6ff, 0.42, 0.048));
+  innerRing.add(makeArcRing(0.102, 0.107, 0.1, Math.PI * 0.72, 0xa8fbff, 0.78, 0.064));
+  innerRing.add(makeArcRing(0.102, 0.107, Math.PI * 1.1, Math.PI * 0.72, 0x67f5ff, 0.72, 0.064));
+  const sweep = makeArcRing(0.020, 0.188, 0, Math.PI * 0.18, 0x2ee6ff, 0.16, 0.058);
+  innerRing.add(sweep);
   root.add(innerRing);
 
-  // Layer 5 (z = 0.064): floating "J.A.R.V.I.S." glowing typography plane
-  const label = canvasPlane(0.22, 0.064, (c, W, H) => {
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    c.shadowColor = 'rgba(80, 235, 255, 0.95)';
-    c.shadowBlur = H * 0.24;
-    c.fillStyle = '#e8fdff';
-    const sz = fitText(c, 'J.A.R.V.I.S.', 800, H * 0.48, W - 12);
-    c.font = `800 ${Math.round(sz)}px Orbitron, "SF Mono", ui-monospace, -apple-system, sans-serif`;
-    c.fillText('J.A.R.V.I.S.', W / 2, H / 2 + 1);
-  }, { ppm: 1400 });
-  label.position.z = 0.064;
-  root.add(label);
-
-  return { root, outerRing, midBlueRing, amberRing, innerRing, label };
+  return { root, imgDisc, backGlow, outerRing, midBlueRing, amberRing, innerRing, sweep };
 }
 
 export function createJarvisPanel(ctx) {
@@ -100,12 +106,12 @@ export function createJarvisPanel(ctx) {
   let lastStateKey = '';
 
   const win = makeWindow(ctx, {
-    w: 0.78, h: 0.84,
+    w: 0.80, h: 0.86,
     onClose: () => api.close(),
     draw: (c, W, H, u) => {
-      // Subtle technical grid backdrop inside the dark glass card
+      // Deep space blueprint grid backdrop inside the glass panel
       c.save();
-      c.strokeStyle = 'rgba(70, 210, 255, 0.07)';
+      c.strokeStyle = 'rgba(70, 210, 255, 0.08)';
       c.lineWidth = Math.max(1, 0.12 * u);
       const step = 4.5 * u;
       for (let x = step; x < W; x += step) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); }
@@ -141,18 +147,17 @@ export function createJarvisPanel(ctx) {
           : (j && j.micState === 'wake' ? 'Say “Hey Jarvis” or tap Talk below' : 'Tap Talk or Scan Room to start');
       c.textAlign = 'center';
       c.textBaseline = 'middle';
-      c.fillStyle = 'rgba(232, 252, 255, 0.90)';
+      c.fillStyle = 'rgba(232, 252, 255, 0.92)';
       const lineSz = fitText(c, msg, 500, 2.0 * u, W - 8 * u);
       c.font = font(500, lineSz);
-      c.fillText(msg, W / 2, H * 0.685);
+      c.fillText(msg, W / 2, H * 0.695);
     },
   });
   ctx.world.add(win.group);
-  const presence = new Presence(win.group);
 
-  // Mount the true 3D counter-rotating holographic core in front of the upper panel
+  // Mount the 3D animated J.A.R.V.I.S. hologram core in front of the upper panel
   const core = buildJarvis3DCore();
-  core.root.position.set(0, 0.10, 0.012);
+  core.root.position.set(0, 0.11, 0.012);
   win.content.add(core.root);
 
   // 5 Control buttons in 2 neat rows at the bottom of the panel
@@ -187,10 +192,10 @@ export function createJarvisPanel(ctx) {
   ];
   row1.forEach((cfg, i) => {
     const b = pillButton(ctx, {
-      w: 0.22, h: 0.056, label: cfg.label, active: cfg.active,
+      w: 0.225, h: 0.056, label: cfg.label, active: cfg.active, accent: cfg.accent,
       onSelect: () => { cfg.act(); redrawBtns.forEach((x) => x.userData.redraw()); win.redraw(); },
     });
-    b.position.set(-0.24 + i * 0.24, -0.245, 0.018);
+    b.position.set(-0.245 + i * 0.245, -0.25, 0.018);
     win.content.add(b);
     redrawBtns.push(b);
   });
@@ -198,24 +203,29 @@ export function createJarvisPanel(ctx) {
   const row2 = [
     {
       label: '📌 Pin to Wall',
+      accent: '#64d2ff',
       active: () => !!win.group.userData.arcoreAnchorId,
       act: () => { if (ctx.pinActiveWindow) ctx.pinActiveWindow(); },
     },
     {
       label: '⏹ Stop / Clear',
+      accent: '#ff5c5c',
       active: () => false,
       act: () => { if (ctx.jarvis) ctx.jarvis.close(); },
     },
   ];
   row2.forEach((cfg, i) => {
     const b = pillButton(ctx, {
-      w: 0.30, h: 0.054, label: cfg.label, active: cfg.active,
+      w: 0.30, h: 0.054, label: cfg.label, active: cfg.active, accent: cfg.accent,
       onSelect: () => { cfg.act(); redrawBtns.forEach((x) => x.userData.redraw()); win.redraw(); },
     });
-    b.position.set(-0.165 + i * 0.33, -0.32, 0.018);
+    b.position.set(-0.165 + i * 0.33, -0.325, 0.018);
     win.content.add(b);
     redrawBtns.push(b);
   });
+
+  // Create Presence AFTER adding the 3D core & buttons so every material initializes opacity cleanly
+  const presence = new Presence(win.group);
 
   let pulse = 0;
 
@@ -225,9 +235,12 @@ export function createJarvisPanel(ctx) {
     open() {
       if (!open) {
         open = true;
-        placeInFront(win.group, ctx, { dist: 1.38, y: 0.02 });
+        placeInFront(ctx, win.group, 1.38, { y: 0.02, force: true });
         presence.show();
         ctx.sound.whoosh();
+      } else {
+        // Re-summon in front if tapped again while already open
+        placeInFront(ctx, win.group, 1.38, { y: 0.02, force: true });
       }
       lastStateKey = '';
       win.redraw();
@@ -243,19 +256,30 @@ export function createJarvisPanel(ctx) {
       if (!open) return;
       const j = ctx.jarvis;
       const state = j ? j.state : 'idle';
-      const speed = state === 'thinking' || state === 'scanning' ? 2.6 : state === 'listening' ? 1.5 : state === 'speaking' ? 1.15 : 0.45;
-      core.outerRing.rotation.z += dt * 0.28 * speed;
-      core.midBlueRing.rotation.z -= dt * 0.52 * speed;
-      core.amberRing.rotation.z += dt * 0.85 * speed;
-      core.innerRing.rotation.z -= dt * 0.36 * speed;
+      const speed = state === 'thinking' || state === 'scanning' ? 2.8 : state === 'listening' ? 1.65 : state === 'speaking' ? 1.25 : 0.55;
 
-      const wantPulse = state === 'speaking' ? (0.04 + Math.sin(t * 14) * 0.03)
-        : state === 'listening' ? (0.05 + (j ? j.level * 0.08 : 0))
-          : state === 'thinking' || state === 'scanning' ? (0.03 + Math.sin(t * 8) * 0.025) : 0;
+      // Counter-rotating 3D hologram rings
+      core.outerRing.rotation.z -= dt * 0.30 * speed;
+      core.midBlueRing.rotation.z += dt * 0.54 * speed;
+      core.amberRing.rotation.z -= dt * 0.88 * speed;
+      core.innerRing.rotation.z += dt * 0.62 * speed;
+
+      // Subtle 3D gyroscopic parallax tilt & floating depth
+      core.root.rotation.x = Math.sin(t * 0.9) * 0.075;
+      core.root.rotation.y = Math.cos(t * 0.7) * 0.095;
+      core.root.position.z = 0.014 + Math.sin(t * 1.8) * 0.006;
+      core.midBlueRing.rotation.x = Math.sin(t * 1.4) * 0.06;
+      core.amberRing.rotation.y = Math.cos(t * 1.7) * 0.08;
+
+      // Audio & state reactive holographic pulse
+      const wantPulse = state === 'speaking' ? (0.035 + Math.sin(t * 15) * 0.028)
+        : state === 'listening' ? (0.045 + (j ? j.level * 0.09 : 0))
+          : state === 'thinking' || state === 'scanning' ? (0.03 + Math.sin(t * 9) * 0.022)
+            : Math.sin(t * 2.2) * 0.010;
       pulse = damp(pulse, wantPulse, 12, dt);
       core.root.scale.setScalar(1 + pulse);
 
-      const key = `${state}|${j ? j.heard : ''}|${j ? j.replyShown() : ''}|${ctx.settings.jarvisWake ? 1 : 0}`;
+      const key = `${state}|${j ? j.heard : ''}|${j ? j.replyShown() : ''}|${ctx.settings.jarvisWake ? 1 : 0}|${win.group.userData.arcoreAnchorId || ''}`;
       if (key !== lastStateKey) {
         lastStateKey = key;
         win.redraw();
