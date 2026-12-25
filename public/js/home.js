@@ -182,7 +182,6 @@ export function createDock(ctx) {
     { label: 'Home', icon: 'home', act: () => ctx.home.toggle() },
     { label: () => (ctx.cameraOn() ? 'Camera ON' : 'Camera OFF'), icon: () => (ctx.cameraOn() ? 'camera' : 'cameraOff'), act: () => ctx.setCamera(!ctx.cameraOn()), active: () => ctx.cameraOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.55)' },
     { label: 'Worlds', icon: 'environments', act: () => ctx.launch('environments') },
-    { label: 'Pin Wall', icon: 'pinWall', act: () => ctx.pinActiveWindow && ctx.pinActiveWindow(), accent: '#64d2ff' },
     { label: () => (ctx.diagnosticsOn && ctx.diagnosticsOn() ? 'Stats ON' : 'Stats HUD'), icon: 'display', act: () => ctx.setDiagnostics && ctx.setDiagnostics(!ctx.diagnosticsOn()), active: () => !!(ctx.diagnosticsOn && ctx.diagnosticsOn()), accent: '#30d158' },
     { label: 'Keyboard', icon: 'keyboard', act: () => ctx.launch('keyboard') },
     { label: () => (ctx.handsOn() ? 'Hands ON' : 'Hands OFF'), icon: 'hand', act: () => ctx.setHands(!ctx.handsOn()), active: () => ctx.handsOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.45)' },

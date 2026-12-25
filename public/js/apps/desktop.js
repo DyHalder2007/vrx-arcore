@@ -115,17 +115,43 @@ export function createDesktop(ctx) {
         } else if (r.ok) allowed = true;
       }).catch(() => {});
   }
+  // Smart pinch gestures on PC Screen:
+  //  · Short pinch = Left-Click
+  //  · Pinch + Vertical Drag = Smooth Scroll wheel
+  //  · Long Pinch held steady (>= 0.55 s) = Right-Click
+  let pressStart = null; // { x, y, lastY, at, scrolled, rightClicked }
+  let rClickTimer = 0;
   ctx.gaze.add(screen, {
     dwell: false,
     onSelect: () => { const p = uvOf(ctx.gaze.hit); if (p) input({ type: 'click', ...p }); },
-    onPress: (hit) => { const p = uvOf(hit); if (p) input({ type: 'down', ...p }); },
-    onRelease: (hit) => { const p = uvOf(hit) || {}; input({ type: 'up', ...p }); },
+    onPress: (hit) => {
+      const p = uvOf(hit);
+      if (!p) return;
+      clearTimeout(rClickTimer);
+      pressStart = { x: p.x, y: p.y, lastY: p.y, at: performance.now(), scrolled: false, rightClicked: false };
+      rClickTimer = setTimeout(() => {
+        if (pressStart && !pressStart.scrolled) {
+          pressStart.rightClicked = true;
+          input({ type: 'click', button: 'right', x: pressStart.x, y: pressStart.y });
+          ctx.sound.blip(640, 0.06, 0.03, 'triangle', 1.2);
+          ctx.toast('🖱️ Right-Click', 1000);
+        }
+      }, 550);
+    },
+    onRelease: (hit) => {
+      clearTimeout(rClickTimer);
+      const p = uvOf(hit);
+      if (pressStart && !pressStart.scrolled && !pressStart.rightClicked) {
+        input({ type: 'click', ...(p || { x: pressStart.x, y: pressStart.y }) });
+      }
+      pressStart = null;
+    },
     enabled: () => connected,
     hitOnly: true,
   });
 
   // --- control bar ---
-  const bar = makeWindow(ctx, { w: 1.02, h: 0.13, dragTarget: group, onClose: () => api.close() });
+  const bar = makeWindow(ctx, { w: 1.16, h: 0.13, dragTarget: group, onClose: () => api.close() });
   group.add(bar.group);
   registerCurvedPanel(group, { meshes: [screen, placeholder], childGroups: [], radiusScale: 1.3 });
   const key = (k) => () => input({ type: 'key', key: k });
@@ -136,20 +162,33 @@ export function createDesktop(ctx) {
     { i: 'keyboard', a: () => ctx.launch('keyboard') },
   ];
   btns.forEach((b, i) => {
-    const btn = iconButton(ctx, { size: 0.062, icon: b.i, onSelect: b.a });
-    btn.position.set(-0.45 + i * 0.07, 0, 0);
+    const btn = iconButton(ctx, { size: 0.060, icon: b.i, onSelect: b.a });
+    btn.position.set(-0.52 + i * 0.068, 0, 0);
     bar.content.add(btn);
   });
   LINKS.forEach((l, i) => {
-    const b = pillButton(ctx, { w: 0.115, h: 0.056, label: l.name, onSelect: () => api.openUrl(l.url) });
-    b.position.set(0.155 + i * 0.123, 0, 0);
+    const b = pillButton(ctx, { w: 0.108, h: 0.054, label: l.name, onSelect: () => api.openUrl(l.url) });
+    b.position.set(0.065 + i * 0.114, 0, 0);
     bar.content.add(b);
   });
+  const switchBtn = pillButton(ctx, {
+    w: 0.115, h: 0.054, label: '🖥️ Switch',
+    onSelect: () => {
+      if (cast.desktopId) {
+        cast.send(cast.desktopId, { type: 'screen-switch' });
+        ctx.toast('🖥️ Monitor switch sent to laptop', 2200);
+      } else {
+        ctx.toast('Open desktop.html on your laptop first', 2200);
+      }
+    },
+  });
+  switchBtn.position.set(0.415, 0, 0);
+  bar.content.add(switchBtn);
   const sizeBtn = pillButton(ctx, {
-    w: 0.1, h: 0.056, label: () => SIZES[sizeIdx].name,
+    w: 0.095, h: 0.054, label: () => SIZES[sizeIdx].name,
     onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; layout(); place(); sizeBtn.userData.redraw(); },
   });
-  sizeBtn.position.set(0.45, 0, 0);
+  sizeBtn.position.set(0.528, 0, 0);
   bar.content.add(sizeBtn);
 
   // --- WebRTC (receiving side) ---
@@ -272,7 +311,20 @@ export function createDesktop(ctx) {
       if (ptr) {
         const now = performance.now();
         const p = uvOf(ptr.hit);
-        if (p && now - lastMove > 66) {
+        if (p && pressStart && ptr.pressed === screen) {
+          const dy = p.y - pressStart.lastY;
+          if (Math.abs(p.y - pressStart.y) > 0.022 || pressStart.scrolled) {
+            if (!pressStart.scrolled) {
+              pressStart.scrolled = true;
+              clearTimeout(rClickTimer);
+            }
+            if (Math.abs(dy) > 0.008 && now - lastMove > 50) {
+              pressStart.lastY = p.y;
+              lastMove = now;
+              input({ type: 'scroll', delta: Math.round(-dy * 4200) });
+            }
+          }
+        } else if (p && now - lastMove > 66) {
           const k = `${p.x.toFixed(3)},${p.y.toFixed(3)}`;
           if (k !== lastKey) { lastKey = k; lastMove = now; input({ type: 'move', ...p }); }
         }

@@ -13,8 +13,9 @@ const SEND_HZ = 60;          // run at full camera cadence (gated by video.curre
 const IDLE_HZ = 20;          // fast ~50 ms wake-up when raising hand while staying light when idle
 const LOST_MS = 320;
 const GRAB_W = 192;          // 192x144 crisp dual-hand capture while staying fast on Android
-const PINCH_FREEZE_MS = 110; // lock cursor on pinch onset so fast taps never slip off buttons
-const DEADZONE = 0.0009;     // suppress tiny stationary landmark tremor
+const PINCH_FREEZE_MS = 145; // lock cursor on pinch onset so fast taps never slip off buttons
+const DEADZONE = 0.00085;    // suppress tiny stationary landmark tremor
+const POSE_HIST_LEN = 12;    // rolling headset orientation ring-buffer for head-lag compensation
 const TIP_JOINTS = new Set([4, 8, 12, 16, 20]);
 
 // One-Euro filter: rock-steady when hovering, instant when sweeping fast.
@@ -54,7 +55,9 @@ class Hand {
     this.halfTargetY = 0;
     this.prevPinchRatio = 1;
     this.smoothPinchRatio = 1;
+    this.pinchHoldFrames = 0;
     this.pinchFreezeUntil = 0;
+    this.captureQuat = new THREE.Quaternion();
     this.fx = new OneEuro();
     this.fy = new OneEuro();
     this.fhx = new OneEuro(1.8, 2.0, 1.8);
@@ -92,6 +95,8 @@ export class Hands {
     this.lastVideoTime = -1;
     this.frameId = 0;
     this.latencyMs = 24;
+    this.poseHist = Array.from({ length: POSE_HIST_LEN }, () => ({ t: 0, q: new THREE.Quaternion() }));
+    this.poseHistIdx = 0;
     this.sendHz = SEND_HZ;    // detections per second when hand is active (games raise it)
     this.hideSkeleton = false; // a game draws its own hands
     this.cam = { tanHalfV: 0.6, aspect: 4 / 3 };
@@ -197,29 +202,51 @@ export class Hands {
     }
   }
 
+  samplePoseAt(targetT, outQ) {
+    let best = null;
+    let bestErr = Infinity;
+    for (let i = 0; i < POSE_HIST_LEN; i++) {
+      const e = this.poseHist[i];
+      if (!e.t) continue;
+      const err = Math.abs(e.t - targetT);
+      if (err < bestErr) { bestErr = err; best = e; }
+    }
+    if (best) outQ.copy(best.q); else outQ.copy(this.ctx.camera.quaternion);
+  }
+
   onHand(h, d, dt, now) {
     const p = d.pts;
     const a = this.cam.aspect;
     const dist = (i, j) => Math.hypot((p[i][0] - p[j][0]) * a, p[i][1] - p[j][1]);
+    // 3D Euclidean distance prevents false pinches when hand turns sideways in 2D projection
+    const dist3 = (i, j) => Math.hypot((p[i][0] - p[j][0]) * a, p[i][1] - p[j][1], ((p[i][2] || 0) - (p[j][2] || 0)) * 0.65);
     // Tilt-proof palm scale: uses both wrist->middle and knuckle-width so tilting your hand never causes false pinches
     const palm = Math.max(1e-3, dist(0, 9), dist(5, 17) * 1.15);
-    const rawPinchRatio = dist(4, 8) / palm;
+    const rawPinchRatio = dist3(4, 8) / palm;
     const wasActive = h.active;
-    h.smoothPinchRatio = wasActive ? (h.smoothPinchRatio * 0.45 + rawPinchRatio * 0.55) : rawPinchRatio;
+    h.smoothPinchRatio = wasActive ? (h.smoothPinchRatio * 0.42 + rawPinchRatio * 0.58) : rawPinchRatio;
     const pinchRatio = h.smoothPinchRatio;
     h.active = true;
     h.lastSeen = now;
     h.pts = p;
     h.wrist = p[0];
     h.side = d.side || h.side;
-    // Tight pinch distance: thumb and index must come close together to select
-    const pinchClosing = (h.prevPinchRatio - pinchRatio) / Math.max(dt, 0.01) > 2.2;
+    // Record headset pose at frame-capture time (~latencyMs ago) to cancel head-turn cursor swim
+    this.samplePoseAt(now - (this.nativeMode ? 22 : this.latencyMs), h.captureQuat);
+    // Tight 3D pinch distance with 2-frame debounce + wide release hysteresis (Vision-Pro crispness)
+    const pinchClosing = (h.prevPinchRatio - pinchRatio) / Math.max(dt, 0.01) > 2.0;
     h.prevPinchRatio = pinchRatio;
-    h.pinchTarget = Math.min(1, Math.max(0, (0.42 - pinchRatio) / 0.20));
-    if (!h.pinching && (pinchRatio < 0.22 || (pinchRatio < 0.25 && pinchClosing))) {
-      h.pinchFreezeUntil = now + PINCH_FREEZE_MS;
-      this.setPinch(h, true);
-    } else if (h.pinching && pinchRatio > 0.34) {
+    h.pinchTarget = Math.min(1, Math.max(0, (0.44 - pinchRatio) / 0.21));
+    if (!h.pinching) {
+      const below = pinchRatio < 0.23 || (pinchRatio < 0.26 && pinchClosing);
+      h.pinchHoldFrames = below ? (h.pinchHoldFrames + 1) : 0;
+      if (h.pinchHoldFrames >= 2 || pinchRatio < 0.17) {
+        h.pinchHoldFrames = 0;
+        h.pinchFreezeUntil = now + PINCH_FREEZE_MS;
+        this.setPinch(h, true);
+      }
+    } else if (pinchRatio > 0.36) {
+      h.pinchHoldFrames = 0;
       this.setPinch(h, false);
     }
     // Pose (ARC's rules): all fingers curled = fist; all extended with the thumb out = open palm.
@@ -257,14 +284,15 @@ export class Hands {
       h.halfTargetX = h.fhx.filter(rawHalfX, dt);
       h.halfTargetY = h.fhy.filter(rawHalfY, dt);
     }
-    // Calm down while pinching or pre-pinching, smooth and responsive when moving.
-    const calm = h.pinching || pinchRatio < 0.44;
-    h.fx.minCutoff = h.fy.minCutoff = h.pinching ? 0.65 : (pinchRatio < 0.44 ? 1.15 : 1.8);
+    // Vision-Pro pre-pinch stabilization: clamp tremor hard as fingers close so taps never slip off buttons.
+    const prePinch = pinchRatio < 0.44;
+    const calm = h.pinching || prePinch;
+    h.fx.minCutoff = h.fy.minCutoff = h.pinching ? 0.35 : (prePinch ? 0.55 : 1.75);
     if (now >= h.pinchFreezeUntil || !h.target) {
       const fx = h.fx.filter(mx, dt);
       const fy = h.fy.filter(my, dt);
       // Dynamic latency-matched motion prediction cancels measured camera+tracker pipeline delay
-      const lead = calm ? 0 : Math.min(0.038, Math.max(0.014, this.latencyMs * 0.0007));
+      const lead = calm ? 0 : Math.min(0.034, Math.max(0.012, (this.nativeMode ? 18 : this.latencyMs) * 0.00065));
       h.vx = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fx.dx));
       h.vy = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fy.dx));
       const px = Math.min(1, Math.max(0, fx + Math.max(-0.035, Math.min(0.035, h.vx * lead))));
@@ -332,24 +360,30 @@ export class Hands {
     if (!this.enabled) return;
     this.cam = camInfo;
     const now = performance.now();
+    // Record current headset quaternion into ring buffer for head-rotation lag compensation
+    const slot = this.poseHist[this.poseHistIdx];
+    slot.t = now;
+    slot.q.copy(this.ctx.camera.quaternion);
+    this.poseHistIdx = (this.poseHistIdx + 1) % POSE_HIST_LEN;
     this.pumpFrame(now);
 
     for (const h of this.list) {
       if (h.active && now - h.lastSeen > LOST_MS) this.lose(h);
       if (h.active && h.target) {
         // Inter-frame velocity extrapolation keeps the cursor gliding smoothly at 60 FPS between detections.
-        const age = Math.min(0.045, Math.max(0, (now - h.lastSeen) / 1000));
-        const ex = Math.min(1, Math.max(0, h.target.x + h.vx * age * 0.6));
-        const ey = Math.min(1, Math.max(0, h.target.y + h.vy * age * 0.6));
+        const age = Math.min(0.040, Math.max(0, (now - h.lastSeen) / 1000));
+        const ex = Math.min(1, Math.max(0, h.target.x + h.vx * age * 0.55));
+        const ey = Math.min(1, Math.max(0, h.target.y + h.vy * age * 0.55));
         const dist = Math.hypot(ex - h.cursor.x, ey - h.cursor.y);
-        const rate = 26 + Math.min(1, dist / 0.05) * 34;
+        const rate = (h.pinching ? 16 : 26) + Math.min(1, dist / 0.045) * 38;
         h.cursor.x = damp(h.cursor.x, ex, rate, dt);
         h.cursor.y = damp(h.cursor.y, ey, rate, dt);
         h.halfX = damp(h.halfX, h.halfTargetX, 28, dt);
         h.halfY = damp(h.halfY, h.halfTargetY, 28, dt);
-        h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 22, dt);
+        h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 24, dt);
         this.toLocal(h.cursor.x, h.cursor.y, h.local).normalize();
-        h.dir.copy(h.local).applyQuaternion(this.ctx.camera.quaternion);
+        // Head-rotation lag compensation: project using capture-time headset quaternion so head turns never swim
+        h.dir.copy(h.local).applyQuaternion(h.captureQuat);
       }
       // Vision-Pro / Quest Palm-Up Quick Menu: hold open palm upright & steady for 0.45 s to toggle menu.
       if (h.active && h.pose === 'OPEN_PALM' && h.pts && h.pts[9][1] < h.pts[0][1] - 0.06
@@ -388,7 +422,7 @@ export class Hands {
   }
 
   updatePinchBridge(br, h) {
-    const show = h.active && h.target && !this.hideSkeleton;
+    const show = h.active && h.target && !this.hideSkeleton && !(this.ctx.gaze && this.ctx.gaze.gazePinchMode);
     br.group.visible = !!show;
     if (!show) return;
     // Match the exact stereo depth of the UI hand reticle so midpoint & point marker coincide perfectly.
@@ -445,7 +479,10 @@ export class Hands {
     for (let i = 0; i < 21; i++) {
       const s = sk.smooth[i];
       const q = h.pts[i];
-      for (let c = 0; c < 3; c++) s[c] = damp(s[c], q[c], 18, dt);
+      // Adaptive per-joint 60 FPS smoothing: calm when still, snappy when moving fast
+      const jump = Math.hypot(q[0] - s[0], q[1] - s[1]);
+      const rate = 14 + Math.min(1, jump / 0.035) * 24;
+      for (let c = 0; c < 3; c++) s[c] = damp(s[c], q[c], rate, dt);
       this.toLocal(s[0], s[1], sk.jp[i]).normalize().multiplyScalar(0.45 * (1 + s[2] * 1.2));
     }
     const m = _m;

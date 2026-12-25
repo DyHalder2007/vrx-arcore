@@ -5,33 +5,27 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.view.Surface
-import com.google.ar.core.Anchor
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
-import com.google.ar.core.Plane
-import com.google.ar.core.Point
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.atan
 
 /**
- * Renders ARCore's camera passthrough side-by-side (left eye + right eye) in OpenGL ES 2.0,
- * supports on-demand ARCore Wall/Desk Anchor hit-testing, and pushes 6-DOF pose at 60 Hz.
+ * Renders ARCore's camera passthrough side-by-side (left eye + right eye) in OpenGL ES 2.0
+ * and pushes 6-DOF pose at 60 Hz.
  */
 class StereoPassthroughRenderer(
     private val activity: Activity,
     private val getSession: () -> Session?,
     private val handTracker: NativeHandTracker?,
-    private val onPose: (String) -> Unit,
-    private val onPinResult: (String) -> Unit = {}
+    private val onPose: (String) -> Unit
 ) : GLSurfaceView.Renderer {
 
     @Volatile
@@ -44,18 +38,7 @@ class StereoPassthroughRenderer(
     var eyeWFrac: Float = 0.5f
 
     @Volatile
-    var pinRequested: Boolean = false
-
-    private val activeAnchors = ConcurrentHashMap<Int, Anchor>()
-    private val anchorIdSeq = AtomicInteger(1)
-
-    fun clearPin(id: Int) {
-        activeAnchors.remove(id)?.let { try { it.detach() } catch (_: Throwable) {} }
-    }
-
-    fun clearAllPins() {
-        for (id in activeAnchors.keys.toList()) { clearPin(id) }
-    }
+    var lowLightBoost: Boolean = false
 
     private var texId = -1
     private var program = 0
@@ -63,6 +46,7 @@ class StereoPassthroughRenderer(
     private var aUv = 0
     private var uScale = -1
     private var uTexel = -1
+    private var uBoost = -1
     private var viewportW = 1
     private var viewportH = 1
     private var lastPoseMs = 0L
@@ -110,6 +94,7 @@ class StereoPassthroughRenderer(
             precision mediump float;
             uniform samplerExternalOES uTex;
             uniform vec2 uTexel;
+            uniform float uBoost;
             varying vec2 vUv;
             void main() {
                 vec3 c = texture2D(uTex, vUv).rgb;
@@ -120,7 +105,11 @@ class StereoPassthroughRenderer(
                 vec3 avg = 0.25 * (n + s + e + w);
                 vec3 mn = min(c, min(min(n, s), min(e, w)));
                 vec3 mx = max(c, max(max(n, s), max(e, w)));
-                gl_FragColor = vec4(clamp(c + (c - avg) * 0.40, mn, mx), 1.0);
+                vec3 col = clamp(c + (c - avg) * 0.40, mn, mx);
+                if (uBoost > 0.5) {
+                    col = clamp(pow(max(col, vec3(0.0)), vec3(0.82)) * 1.38, 0.0, 1.0);
+                }
+                gl_FragColor = vec4(col, 1.0);
             }
             """.trimIndent()
         )
@@ -132,6 +121,7 @@ class StereoPassthroughRenderer(
         aUv = GLES20.glGetAttribLocation(program, "aUv")
         uScale = GLES20.glGetUniformLocation(program, "uScale")
         uTexel = GLES20.glGetUniformLocation(program, "uTexel")
+        uBoost = GLES20.glGetUniformLocation(program, "uBoost")
         configuredSession = null
         viewportDirty = true
         uvReady = false
@@ -188,6 +178,9 @@ class StereoPassthroughRenderer(
                 }
                 if (uTexel >= 0) {
                     GLES20.glUniform2f(uTexel, 2.0f / viewportW.toFloat(), 1.0f / viewportH.toFloat())
+                }
+                if (uBoost >= 0) {
+                    GLES20.glUniform1f(uBoost, if (lowLightBoost) 1.0f else 0.0f)
                 }
 
                 quadCoords.position(0)
@@ -252,47 +245,6 @@ class StereoPassthroughRenderer(
                 poseSb.append(tracking); poseSb.append(',')
                 appendFixed2(poseSb, fovY); poseSb.append(");")
                 onPose(poseSb.toString())
-            }
-
-            // On-demand ARCore hit-test for Real-World Wall & Desk Pinning (zero cost when idle)
-            if (pinRequested) {
-                pinRequested = false
-                try {
-                    val hits = frame.hitTest(viewportW * 0.25f, viewportH * 0.5f)
-                    val chosen = hits.firstOrNull { h ->
-                        val tr = h.trackable
-                        (tr is Plane && tr.trackingState == TrackingState.TRACKING && tr.isPoseInPolygon(h.hitPose)) ||
-                            (tr is Point && tr.trackingState == TrackingState.TRACKING)
-                    }
-                    if (chosen != null) {
-                        val anchor = chosen.createAnchor()
-                        val id = anchorIdSeq.getAndIncrement()
-                        activeAnchors[id] = anchor
-                        val p = anchor.pose
-                        val at = p.translation
-                        val aq = p.rotationQuaternion
-                        val tr = chosen.trackable
-                        val kind = when {
-                            tr is Plane && tr.type == Plane.Type.VERTICAL -> "wall"
-                            tr is Plane -> "desk"
-                            else -> "point"
-                        }
-                        val sb = StringBuilder(160)
-                        sb.append("window.__arcorePinResult&&window.__arcorePinResult(").append(id).append(',')
-                        appendFixed5(sb, at[0]); sb.append(',')
-                        appendFixed5(sb, at[1]); sb.append(',')
-                        appendFixed5(sb, at[2]); sb.append(',')
-                        appendFixed5(sb, aq[0]); sb.append(',')
-                        appendFixed5(sb, aq[1]); sb.append(',')
-                        appendFixed5(sb, aq[2]); sb.append(',')
-                        appendFixed5(sb, aq[3]); sb.append(",'").append(kind).append("');")
-                        onPinResult(sb.toString())
-                    } else {
-                        onPinResult("window.__arcorePinResult&&window.__arcorePinResult(0,0,0,0,0,0,0,1,'none');")
-                    }
-                } catch (_: Throwable) {
-                    onPinResult("window.__arcorePinResult&&window.__arcorePinResult(0,0,0,0,0,0,0,1,'none');")
-                }
             }
         } catch (_: Throwable) {
             // Skip frame if session is pausing/resuming

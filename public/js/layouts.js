@@ -6,7 +6,8 @@ import { pinPanelInWorld } from './ui.js';
 
 export const LAYOUT_PRESETS = ['Study', 'Coding', 'Movie'];
 const STORAGE_KEY = 'neoview.layouts.v1';
-const TRACKED_APPS = ['desktop', 'cinema', 'widgets', 'music', 'planets', 'display', 'environments'];
+const LAST_KEY = '_last';
+const TRACKED_APPS = ['desktop', 'cinema', 'widgets', 'music', 'planets', 'display', 'environments', 'youtube', 'jarvis'];
 
 const DEFAULT_LAYOUTS = {
   Study: {
@@ -152,6 +153,35 @@ export function loadLayout(ctx, name) {
       applyGroupPose(ctx, baseYaw, app.group, p);
     }
   }
-  ctx.toast(`✨ Loaded "${name}" layout`, 1800);
+  if (name !== LAST_KEY) ctx.toast(`✨ Loaded "${name}" layout`, 1800);
   return true;
+}
+
+export function saveLastWorkspace(ctx) {
+  const baseYaw = headYaw(ctx);
+  const panels = [];
+  for (const id of TRACKED_APPS) {
+    const app = ctx.apps && ctx.apps[id];
+    if (!app || !app.isOpen) continue;
+    if (id === 'widgets' && Array.isArray(app.groups)) {
+      panels.push({ id: 'widgets', items: app.groups.map((g) => (g.visible ? captureGroup(ctx, baseYaw, g) : null)) });
+    } else if (app.group) {
+      panels.push({ id, ...captureGroup(ctx, baseYaw, app.group) });
+    } else {
+      panels.push({ id });
+    }
+  }
+  if (!panels.length) return false;
+  const store = readStore();
+  store[LAST_KEY] = { focusDim: !!(ctx.focusDimOn && ctx.focusDimOn()), panels };
+  writeStore(store);
+  return true;
+}
+
+export function restoreLastWorkspace(ctx) {
+  const store = readStore();
+  if (!store[LAST_KEY] || !store[LAST_KEY].panels || !store[LAST_KEY].panels.length) return false;
+  const ok = loadLayout(ctx, LAST_KEY);
+  if (ok) ctx.toast(`✨ Restored ${store[LAST_KEY].panels.length} workspace panel${store[LAST_KEY].panels.length > 1 ? 's' : ''}`, 2200);
+  return ok;
 }

@@ -670,7 +670,6 @@ export class Jarvis {
           case 'music': ctx.launch('music'); ctx.apps.music.playMood(['calm', 'cosmic', 'pulse'].includes(a.mood) ? a.mood : 'calm'); break;
           case 'music_stop': if (ctx.apps.music) ctx.apps.music.stop(); break;
           case 'scan': this.scan(a.question); break;
-          case 'pin': if (ctx.pinActiveWindow) ctx.pinActiveWindow(); break;
           case 'diagnostics': if (ctx.setDiagnostics) ctx.setDiagnostics(!!a.on); break;
           case 'task': this.startTask(a.goal, a.label); break;
           case 'timer': this.timer(Number(a.seconds) || 60, String(a.label || 'Timer')); break;

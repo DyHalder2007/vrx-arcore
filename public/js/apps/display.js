@@ -10,10 +10,10 @@ export function createDisplayApp(ctx) {
     { label: 'Field of view correction', hint: 'If things slide when you turn', key: () => 'fovAdj', min: 75, max: 125, step: 2, fmt: (v) => `${v}%` },
     { label: 'Lens barrel distortion', hint: '45 mm biconvex warp (0 = off)', key: () => 'barrel', min: 0, max: 45, step: 2, fmt: (v) => (v ? `${(v / 100).toFixed(2)}` : 'Off') },
   ];
-  const ROW_Y = [0.27, 0.18, 0.09, 0.0];
+  const ROW_Y = [0.33, 0.24, 0.15, 0.06];
 
   const win = makeWindow(ctx, {
-    w: 0.88, h: 0.94,
+    w: 0.88, h: 1.08,
     onClose: () => api.close(),
     draw: (c, W, H, u) => {
       const yOf = (m) => H / 2 - m * 100 * u;
@@ -39,10 +39,11 @@ export function createDisplayApp(ctx) {
       c.textAlign = 'left';
       c.fillStyle = '#fff';
       c.font = font(600, 2.05 * u);
-      c.fillText('Camera', 4 * u, yOf(-0.09));
+      c.fillText('Camera', 4 * u, yOf(-0.03));
       c.fillStyle = 'rgba(255,255,255,0.72)';
       c.font = font(700, 1.75 * u);
-      c.fillText('Workspace Layouts (Tap to Load · Save Current)', 4 * u, yOf(-0.295));
+      c.fillText('Quick Hardware Controls & Auto-Restore', 4 * u, yOf(-0.235));
+      c.fillText('Workspace Layouts (Tap to Load · Save Current)', 4 * u, yOf(-0.375));
     },
   });
   ctx.world.add(win.group);
@@ -75,30 +76,49 @@ export function createDisplayApp(ctx) {
         win.redraw();
       },
     });
-    b.position.set(0.0 + i * 0.22, -0.09, 0);
+    b.position.set(0.0 + i * 0.22, -0.03, 0);
     win.content.add(b);
     return b;
   });
 
-  // Interaction & hardware switches (2 rows of 3)
+  // Interaction & hardware switches (row 1: 4 pills, row 2: 3 pills)
   const toggles = [
-    { label: '🎯 Calibrate', active: () => false, act: () => { api.close(); ctx.launch('calibrate'); } },
-    { label: '🧲 Snap Grid', active: () => ctx.snapGridOn(), act: () => ctx.setSnapGrid(!ctx.snapGridOn()) },
-    { label: '✋ Hands', active: () => ctx.handsOn(), act: () => ctx.setHands(!ctx.handsOn()) },
-    { label: '🎯 6DoF 5005', active: () => !!s.tracker, act: () => ctx.setTracker(!s.tracker) },
-    { label: '🎧 PC Audio', active: () => !!s.pcAudio, act: () => ctx.setPcAudio(!s.pcAudio) },
-    { label: '“Jarvis”', active: () => !!s.jarvisWake, act: () => { ctx.jarvis.setWake(!s.jarvisWake); ctx.toast(s.jarvisWake ? 'Say "Jarvis" any time' : 'Wake word off · tap JARVIS to talk', 2200); } },
+    { label: '🎯 Calibrate', w: 0.195, x: -0.312, y: -0.115, active: () => false, act: () => { api.close(); ctx.launch('calibrate'); } },
+    { label: '🧲 Snap Grid', w: 0.195, x: -0.104, y: -0.115, active: () => ctx.snapGridOn(), act: () => ctx.setSnapGrid(!ctx.snapGridOn()) },
+    { label: '✋ Hands', w: 0.195, x: 0.104, y: -0.115, active: () => ctx.handsOn(), act: () => ctx.setHands(!ctx.handsOn()) },
+    { label: '👁 Gaze-Pinch', w: 0.195, x: 0.312, y: -0.115, active: () => !!(ctx.gazePinchOn && ctx.gazePinchOn()), act: () => ctx.setGazePinch && ctx.setGazePinch(!ctx.gazePinchOn()) },
+    { label: '🎯 6DoF 5005', w: 0.25, x: -0.27, y: -0.171, active: () => !!s.tracker, act: () => ctx.setTracker(!s.tracker) },
+    { label: '🎧 PC Audio', w: 0.25, x: 0.0, y: -0.171, active: () => !!s.pcAudio, act: () => ctx.setPcAudio(!s.pcAudio) },
+    { label: '“Jarvis”', w: 0.25, x: 0.27, y: -0.171, active: () => !!s.jarvisWake, act: () => { ctx.jarvis.setWake(!s.jarvisWake); ctx.toast(s.jarvisWake ? 'Say "Jarvis" any time' : 'Wake word off · tap JARVIS to talk', 2200); } },
   ].map((tg, i, all) => {
-    const col = i % 3;
-    const row = Math.floor(i / 3);
     const b = pillButton(ctx, {
-      w: 0.25, h: 0.050, label: tg.label, active: tg.active,
+      w: tg.w, h: 0.048, label: tg.label, active: tg.active,
       onSelect: () => { tg.act(); all.forEach((x) => x.btn && x.btn.userData.redraw()); },
     });
     tg.btn = b;
-    b.position.set(-0.27 + col * 0.27, -0.175 - row * 0.058, 0);
+    b.position.set(tg.x, tg.y, 0);
     win.content.add(b);
     return tg;
+  });
+
+  // Quick Native Hardware Controls + Auto-Restore Workspace
+  const quickBtns = [
+    { w: 0.12, label: '🔉 Vol−', active: () => false, act: () => ctx.adjustVolume && ctx.adjustVolume(-1) },
+    { w: 0.12, label: '🔊 Vol+', active: () => false, act: () => ctx.adjustVolume && ctx.adjustVolume(1) },
+    { w: 0.18, label: '🌙 Night Boost', active: () => !!(ctx.lowLightOn && ctx.lowLightOn()), act: () => ctx.setLowLight && ctx.setLowLight(!ctx.lowLightOn()) },
+    { w: 0.16, label: '📸 Shot', active: () => false, act: () => ctx.captureScreenshot && ctx.captureScreenshot() },
+    { w: 0.20, label: '💾 Auto-Boot', active: () => !!(ctx.autoRestoreOn && ctx.autoRestoreOn()), act: () => ctx.setAutoRestore && ctx.setAutoRestore(!ctx.autoRestoreOn()) },
+  ];
+  let qx = -0.395;
+  quickBtns.forEach((q) => {
+    const b = pillButton(ctx, {
+      w: q.w, h: 0.048, label: q.label, active: q.active, accent: '#30d158',
+      onSelect: () => { q.act(); quickBtns.forEach((x) => x.btn && x.btn.userData.redraw()); },
+    });
+    q.btn = b;
+    b.position.set(qx + q.w / 2, -0.295, 0);
+    qx += q.w + 0.012;
+    win.content.add(b);
   });
 
   // Multi-Window Workspace Layouts: Study / Coding / Movie (Load + Save)
@@ -111,7 +131,7 @@ export function createDisplayApp(ctx) {
       accent: '#30d158',
       onSelect: () => ctx.loadLayout(name),
     });
-    loadBtn.position.set(x, -0.345, 0);
+    loadBtn.position.set(x, -0.425, 0);
 
     const saveBtn = pillButton(ctx, {
       w: 0.20, h: 0.042,
@@ -121,7 +141,7 @@ export function createDisplayApp(ctx) {
         layoutBtns.forEach((b) => b.userData.redraw());
       },
     });
-    saveBtn.position.set(x, -0.405, 0);
+    saveBtn.position.set(x, -0.482, 0);
     win.content.add(loadBtn, saveBtn);
     layoutBtns.push(loadBtn, saveBtn);
   });
@@ -133,6 +153,7 @@ export function createDisplayApp(ctx) {
       win.redraw();
       camBtns.forEach((x) => x.userData.redraw());
       toggles.forEach((x) => x.btn.userData.redraw());
+      quickBtns.forEach((x) => x.btn.userData.redraw());
       layoutBtns.forEach((x) => x.userData.redraw());
       placeInFront(ctx, win.group, 1.5);
       presence.show();

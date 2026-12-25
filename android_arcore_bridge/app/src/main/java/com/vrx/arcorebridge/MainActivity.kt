@@ -3,20 +3,26 @@ package com.vrx.arcorebridge
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.Uri
 import android.net.http.SslError
 import android.net.wifi.WifiManager
 import android.opengl.GLSurfaceView
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -62,7 +68,6 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var userCameraEnabled = true
     @Volatile private var userHandsEnabled = true
-    @Volatile private var planeFindingEnabled = false
     private val pendingPoseJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val pendingHandsJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val jsFlushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -156,41 +161,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun setPlaneFinding(enabled: Boolean) {
-            runOnUiThread {
-                planeFindingEnabled = enabled
-                try {
-                    session?.let { s ->
-                        s.configure(Config(s).apply {
-                            focusMode = Config.FocusMode.AUTO
-                            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                            planeFindingMode = if (enabled) {
-                                Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-                            } else {
-                                Config.PlaneFindingMode.DISABLED
-                            }
-                        })
-                    }
-                } catch (_: Throwable) {}
-            }
-        }
-
-        @JavascriptInterface
-        fun hitTestPin() {
-            renderer.pinRequested = true
-        }
-
-        @JavascriptInterface
-        fun clearPin(id: Int) {
-            renderer.clearPin(id)
-        }
-
-        @JavascriptInterface
-        fun clearAllPins() {
-            renderer.clearAllPins()
-        }
-
-        @JavascriptInterface
         fun captureFrame(): String {
             return handTracker.captureJpegDataUrl()
         }
@@ -201,6 +171,51 @@ class MainActivity : AppCompatActivity() {
                 try {
                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun adjustVolume(delta: Int): Int {
+            return try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val dir = when {
+                    delta > 0 -> AudioManager.ADJUST_RAISE
+                    delta < 0 -> AudioManager.ADJUST_LOWER
+                    else -> AudioManager.ADJUST_SAME
+                }
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
+                val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                ((cur * 100f) / max).toInt()
+            } catch (_: Throwable) {
+                -1
+            }
+        }
+
+        @JavascriptInterface
+        fun setLowLightBoost(enabled: Boolean) {
+            renderer.lowLightBoost = enabled
+        }
+
+        @JavascriptInterface
+        fun saveScreenshot(dataUrl: String): Boolean {
+            return try {
+                val comma = dataUrl.indexOf(',')
+                val b64 = if (comma >= 0) dataUrl.substring(comma + 1) else dataUrl
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val name = "VRX_${System.currentTimeMillis()}.png"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/VR-X")
+                    }
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+                true
+            } catch (_: Throwable) {
+                false
             }
         }
     }
@@ -230,9 +245,6 @@ class MainActivity : AppCompatActivity() {
             onPose = { js ->
                 pendingPoseJs.set(js)
                 scheduleJsFlush()
-            },
-            onPinResult = { js ->
-                webView.post { webView.evaluateJavascript(js, null) }
             }
         )
         glView = GLSurfaceView(this).apply {

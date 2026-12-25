@@ -21,7 +21,7 @@ import { createArc } from './js/apps/arc.js';
 import { createRepulsor } from './js/apps/repulsor.js';
 import { createBoxing } from './js/apps/boxing.js';
 import { createJarvisPanel } from './js/apps/jarvis-panel.js';
-import { saveLayout, loadLayout } from './js/layouts.js';
+import { saveLayout, loadLayout, saveLastWorkspace, restoreLastWorkspace } from './js/layouts.js';
 import { Cast } from './js/cast.js';
 import { Jarvis, primeVoice } from './js/jarvis.js';
 
@@ -105,33 +105,6 @@ window.__arcoreNotification = (app, title, text) => {
   if (ctx && ctx.jarvis && ctx.jarvis.isOpen) ctx.jarvis.notice(body || app, 4500, { label: app, icon: 'bell' });
   else if (toast) toast.show(msg, 4500);
 };
-let pendingPinTarget = null;
-let planeDisableTimer = 0;
-const _pinWorld = new THREE.Vector3();
-const _pinCam = new THREE.Vector3();
-window.__arcorePinResult = (anchorId, tx, ty, tz, qx, qy, qz, qw, kind) => {
-  const target = pendingPinTarget;
-  pendingPinTarget = null;
-  if (!target) return;
-  if (!anchorId || kind === 'none') {
-    if (ctx) ctx.toast('Look at a well-lit wall or desk and tap Pin again', 2400);
-    return;
-  }
-  // Convert ARCore anchor position into VR-X world-local space matching our aligned camera frame.
-  _pinWorld.set(tx, ty, tz).sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
-  camera.getWorldPosition(_pinCam);
-  // Nudge slightly (4 cm) off the physical surface toward the user so panels never clip into the wall.
-  const toCam = _pinCam.clone().sub(_pinWorld);
-  if (toCam.lengthSq() > 1e-4) _pinWorld.addScaledVector(toCam.normalize(), 0.04);
-  if (target.parent) target.parent.worldToLocal(_pinWorld);
-  target.position.copy(_pinWorld);
-  const camLocal = target.parent ? target.parent.worldToLocal(_pinCam.clone()) : _pinCam;
-  target.rotation.set(0, Math.atan2(camLocal.x - target.position.x, camLocal.z - target.position.z), 0);
-  target.userData.arcoreAnchorId = anchorId;
-  if (settings.follow) setFollow(false);
-  if (sound) sound.click();
-  if (ctx) ctx.toast(`📌 Pinned to real ${kind === 'wall' ? 'wall' : kind === 'desk' ? 'desk' : 'surface'}`, 2200);
-};
 
 let stream = null;
 let cameraEnabled = true;
@@ -144,7 +117,7 @@ let threeReady = false;
 // fovAdj: fine-tunes how well virtual things stay locked to the room (%).
 // follow: windows come with you when you turn your head (off = they stay where you put them).
 // hands: point and pinch with your hand instead of your head.
-const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, tracker: true, pcAudio: true, jarvisWake: true };
+const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: false, tracker: true, pcAudio: true, jarvisWake: true, lowLightBoost: false, autoRestore: false };
 const SETTINGS_KEY = 'neoview.settings.v2';
 const settings = loadSettings();
 const CAM_FOV = { ultra: 104, main: 66 }; // horizontal FOV of each iPhone camera (4:3)
@@ -452,12 +425,16 @@ function enterVR() {
   renderer.setAnimationLoop(loop);
   cast.start();
   hands.setEnabled(settings.hands);
-  if (ARCORE_MODE && window.VRXNative && typeof window.VRXNative.setHandsEnabled === 'function') {
-    try { window.VRXNative.setHandsEnabled(settings.hands); } catch (_) {}
+  if (ARCORE_MODE && window.VRXNative) {
+    if (typeof window.VRXNative.setHandsEnabled === 'function') { try { window.VRXNative.setHandsEnabled(settings.hands); } catch (_) {} }
+    if (typeof window.VRXNative.setLowLightBoost === 'function') { try { window.VRXNative.setLowLightBoost(!!settings.lowLightBoost); } catch (_) {} }
   }
   tracker.setEnabled(settings.tracker);
   ctx.jarvis.wakeUp();
   bootAt = performance.now() + 900;
+  if (settings.autoRestore) {
+    setTimeout(() => { if (running) restoreLastWorkspace(ctx); }, 1400);
+  }
   if (firstEnter) {
     firstEnter = false;
     setTimeout(() => ctx.toast('Look at a button until the ring fills · Look down for the dock', 5000), 3200);
@@ -465,6 +442,7 @@ function enterVR() {
 }
 
 function exitVR() {
+  if (settings.autoRestore && ctx) { try { saveLastWorkspace(ctx); } catch (_) {} }
   running = false;
   closeVrSettings();
   renderer.setAnimationLoop(null);
@@ -858,6 +836,7 @@ let transition = null;
 let dim = 0;
 const dims = {};
 let bootAt = 0;
+let screenshotPending = false;
 
 function setEnvironment(id) {
   settings.env = id;
@@ -1029,6 +1008,7 @@ function initThree() {
 
   gaze = new Gaze(camera, sound);
   gaze.snapGrid = settings.snapGrid !== false;
+  gaze.gazePinchMode = !!settings.gazePinch;
   gaze.onResizeStart = () => { if (ctx) ctx.toast('↔ Two-Hand Resize', 1200); };
   toast = new Toast(camera);
   hands = new Hands({
@@ -1172,7 +1152,41 @@ function initThree() {
     follow: () => settings.follow,
     snapGridOn: () => settings.snapGrid !== false,
     handsOn: () => settings.hands,
+    gazePinchOn: () => !!settings.gazePinch,
+    setGazePinch: (on) => {
+      settings.gazePinch = !!on;
+      saveSettings();
+      if (gaze) gaze.gazePinchMode = !!on;
+      ctx.toast(on ? '👁 Vision-Pro Mode: Look to aim, pinch anywhere' : '✋ Direct Hand Ray Mode', 2200);
+    },
     focusDimOn: () => focusDimOn,
+    lowLightOn: () => !!settings.lowLightBoost,
+    setLowLight: (on) => {
+      settings.lowLightBoost = !!on;
+      saveSettings();
+      if (window.VRXNative && typeof window.VRXNative.setLowLightBoost === 'function') {
+        try { window.VRXNative.setLowLightBoost(!!on); } catch (_) {}
+      }
+      ctx.toast(on ? '🌙 Low-Light Boost ON' : '🌙 Low-Light Boost OFF', 1600);
+    },
+    autoRestoreOn: () => !!settings.autoRestore,
+    setAutoRestore: (on) => {
+      settings.autoRestore = !!on;
+      saveSettings();
+      if (on) saveLastWorkspace(ctx);
+      ctx.toast(on ? '💾 Auto-Restore Workspace ON' : '💾 Auto-Restore Workspace OFF', 1800);
+    },
+    adjustVolume: (delta) => {
+      if (window.VRXNative && typeof window.VRXNative.adjustVolume === 'function') {
+        try {
+          const pct = window.VRXNative.adjustVolume(delta);
+          if (pct >= 0) ctx.toast(`${delta > 0 ? '🔊' : '🔉'} Phone Volume ${pct}%`, 1200);
+          return;
+        } catch (_) {}
+      }
+      ctx.toast('Phone volume control requires the VR-X ARCore APK', 1800);
+    },
+    captureScreenshot: () => { screenshotPending = true; },
     diagnosticsOn: () => !!(ctx.diagnostics && ctx.diagnostics.isOpen),
     setDiagnostics: (on) => { if (ctx.diagnostics) ctx.diagnostics.setEnabled(on); },
     deviceInfo: () => ({ ...deviceInfo, arcore: ARCORE_MODE, tracking: arcoreState.tracking }),
@@ -1180,31 +1194,6 @@ function initThree() {
       if (window.VRXNative && typeof window.VRXNative.openNotificationSettings === 'function') {
         try { window.VRXNative.openNotificationSettings(); } catch (_) {}
       } else ctx.toast('Phone notifications require the VR-X ARCore APK', 2200);
-    },
-    pinActiveWindow: () => {
-      const panels = Array.from(getManagedPanels()).filter((p) => p && p.visible && p.parent);
-      if (!panels.length) { ctx.toast('Open a window first to pin it', 2000); return; }
-      // Pick the panel closest to your current gaze direction.
-      const camP = camera.getWorldPosition(new THREE.Vector3());
-      const fwd = headForward().clone();
-      let best = panels[0], bestDot = -2;
-      for (const p of panels) {
-        const d = p.getWorldPosition(new THREE.Vector3()).sub(camP).normalize().dot(fwd);
-        if (d > bestDot) { bestDot = d; best = p; }
-      }
-      if (ARCORE_MODE && window.VRXNative && typeof window.VRXNative.hitTestPin === 'function') {
-        pendingPinTarget = best;
-        try { window.VRXNative.setPlaneFinding(true); } catch (_) {}
-        clearTimeout(planeDisableTimer);
-        planeDisableTimer = setTimeout(() => {
-          try { window.VRXNative.setPlaneFinding(false); } catch (_) {}
-        }, 5000);
-        ctx.toast('📌 Scanning wall/desk surface…', 1500);
-        setTimeout(() => { try { window.VRXNative.hitTestPin(); } catch (_) {} }, 250);
-      } else {
-        if (settings.follow) setFollow(false);
-        ctx.toast('📌 Window locked in space (Follow OFF)', 2000);
-      }
     },
     quality: () => quality,
     stats: () => ({
@@ -1393,6 +1382,21 @@ function loop(now) {
   drawEye(W / 2 - eyeW, eyeW, H, stereo.cameraL);
   drawEye(W / 2, eyeW, H, stereo.cameraR);
   renderer.setScissorTest(false);
+  if (screenshotPending) {
+    screenshotPending = false;
+    try {
+      const dataUrl = els.canvas.toDataURL('image/png');
+      if (window.VRXNative && typeof window.VRXNative.saveScreenshot === 'function') {
+        const ok = window.VRXNative.saveScreenshot(dataUrl);
+        ctx.toast(ok ? '📸 Saved to Pictures/VR-X' : 'Screenshot save failed', 2000);
+      } else {
+        const a = document.createElement('a');
+        a.href = dataUrl; a.download = `VRX_${Date.now()}.png`; a.click();
+        ctx.toast('📸 VR Screenshot downloaded', 1800);
+      }
+      sound.blip(980, 0.08, 0.04, 'sine', 1.5);
+    } catch (_) { ctx.toast('Screenshot failed', 1800); }
+  }
   cast.frame(); // live view: copy one eye into the stream (only while someone watches)
 }
 

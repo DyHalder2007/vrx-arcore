@@ -200,29 +200,13 @@ export function createJarvisPanel(ctx) {
     redrawBtns.push(b);
   });
 
-  const row2 = [
-    {
-      label: '📌 Pin to Wall',
-      accent: '#64d2ff',
-      active: () => !!win.group.userData.arcoreAnchorId,
-      act: () => { if (ctx.pinActiveWindow) ctx.pinActiveWindow(); },
-    },
-    {
-      label: '⏹ Stop / Clear',
-      accent: '#ff5c5c',
-      active: () => false,
-      act: () => { if (ctx.jarvis) ctx.jarvis.close(); },
-    },
-  ];
-  row2.forEach((cfg, i) => {
-    const b = pillButton(ctx, {
-      w: 0.30, h: 0.054, label: cfg.label, active: cfg.active, accent: cfg.accent,
-      onSelect: () => { cfg.act(); redrawBtns.forEach((x) => x.userData.redraw()); win.redraw(); },
-    });
-    b.position.set(-0.165 + i * 0.33, -0.325, 0.018);
-    win.content.add(b);
-    redrawBtns.push(b);
+  const stopBtn = pillButton(ctx, {
+    w: 0.36, h: 0.054, label: '⏹ Stop / Clear', active: () => false, accent: '#ff5c5c',
+    onSelect: () => { if (ctx.jarvis) ctx.jarvis.close(); redrawBtns.forEach((x) => x.userData.redraw()); win.redraw(); },
   });
+  stopBtn.position.set(0, -0.325, 0.018);
+  win.content.add(stopBtn);
+  redrawBtns.push(stopBtn);
 
   // Create Presence AFTER adding the 3D core & buttons so every material initializes opacity cleanly
   const presence = new Presence(win.group);

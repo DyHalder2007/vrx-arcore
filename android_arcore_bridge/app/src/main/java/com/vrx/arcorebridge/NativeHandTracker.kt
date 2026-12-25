@@ -33,6 +33,7 @@ class NativeHandTracker(
     private val executor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
     private var landmarker: HandLandmarker? = null
+    @Volatile private var usingGpu = false
     private var lastSubmitMs = 0L
     private var lastTsMs = 0L
     private var hadHands = false
@@ -46,34 +47,47 @@ class NativeHandTracker(
     private var workBitmap: Bitmap? = null
     private val jsBuilder = StringBuilder(1536)
 
+    private fun buildLandmarker(delegate: Delegate): HandLandmarker {
+        val base = BaseOptions.builder()
+            .setModelAssetPath("hand_landmarker.task")
+            .setDelegate(delegate)
+            .build()
+        val options = HandLandmarker.HandLandmarkerOptions.builder()
+            .setBaseOptions(base)
+            .setRunningMode(RunningMode.VIDEO)
+            .setNumHands(2)
+            .setMinHandDetectionConfidence(0.40f)
+            .setMinHandPresenceConfidence(0.40f)
+            .setMinTrackingConfidence(0.35f)
+            .build()
+        return HandLandmarker.createFromOptions(context, options)
+    }
+
     init {
         executor.execute {
             try {
-                val base = BaseOptions.builder()
-                    .setModelAssetPath("hand_landmarker.task")
-                    .setDelegate(Delegate.CPU)
-                    .build()
-                val options = HandLandmarker.HandLandmarkerOptions.builder()
-                    .setBaseOptions(base)
-                    .setRunningMode(RunningMode.VIDEO)
-                    .setNumHands(2)
-                    .setMinHandDetectionConfidence(0.30f)
-                    .setMinHandPresenceConfidence(0.30f)
-                    .setMinTrackingConfidence(0.25f)
-                    .build()
-                landmarker = HandLandmarker.createFromOptions(context, options)
-                Log.i("VRXHands", "MediaPipe HandLandmarker initialized (CPU)")
-            } catch (t: Throwable) {
-                landmarker = null
-                Log.e("VRXHands", "Failed to init HandLandmarker", t)
-                onError("Hand tracker init failed: ${t.message}")
+                landmarker = buildLandmarker(Delegate.GPU)
+                usingGpu = true
+                Log.i("VRXHands", "MediaPipe HandLandmarker initialized (GPU 60Hz)")
+            } catch (gpuErr: Throwable) {
+                Log.w("VRXHands", "GPU delegate unavailable, falling back to CPU: ${gpuErr.message}")
+                try {
+                    landmarker = buildLandmarker(Delegate.CPU)
+                    usingGpu = false
+                    Log.i("VRXHands", "MediaPipe HandLandmarker initialized (CPU)")
+                } catch (t: Throwable) {
+                    landmarker = null
+                    Log.e("VRXHands", "Failed to init HandLandmarker", t)
+                    onError("Hand tracker init failed: ${t.message}")
+                }
             }
         }
     }
 
     fun canAcceptFrame(nowMs: Long): Boolean {
         if (!enabled || landmarker == null || busy.get()) return false
-        val interval = if (hadHands) 32L else 75L // ~30 Hz active, ~13 Hz idle
+        // ~60 Hz on GPU, ~42 Hz on CPU fallback when active; ~18 Hz when idle for instant wake-up
+        val interval = if (hadHands) (if (usingGpu) 16L else 24L) else 55L
         return nowMs - lastSubmitMs >= interval
     }
 
@@ -118,7 +132,7 @@ class NativeHandTracker(
             executor.execute {
                 try {
                     val lm = landmarker ?: return@execute
-                    val step = (w / 256).coerceAtLeast(1)
+                    val step = (w / 320).coerceAtLeast(1)
                     val dw = (w / step).coerceAtLeast(1)
                     val dh = (h / step).coerceAtLeast(1)
                     val needed = dw * dh
@@ -132,20 +146,33 @@ class NativeHandTracker(
                     val yMax = yLen - 1
                     val uMax = uLen - 1
                     val vMax = vLen - 1
+                    val boxAvg = step >= 2
                     var idx = 0
                     for (dy in 0 until dh) {
                         val sy = (if (flip180) (h - 1 - dy * step) else (dy * step)).coerceIn(0, h - 1)
+                        val sy2 = (sy + 1).coerceAtMost(h - 1)
                         val yRow = sy * yRowStride
+                        val yRow2 = sy2 * yRowStride
                         val uvRowU = (sy shr 1) * uRowStride
                         val uvRowV = (sy shr 1) * vRowStride
                         for (dx in 0 until dw) {
                             val sx = (if (flip180) (w - 1 - dx * step) else (dx * step)).coerceIn(0, w - 1)
                             val yIdx = (yRow + sx * yPixStride).coerceIn(0, yMax)
+                            val yRaw = if (boxAvg) {
+                                val sx2 = (sx + 1).coerceAtMost(w - 1)
+                                val y1 = yBytes[yIdx].toInt() and 0xFF
+                                val y2 = yBytes[(yRow + sx2 * yPixStride).coerceIn(0, yMax)].toInt() and 0xFF
+                                val y3 = yBytes[(yRow2 + sx * yPixStride).coerceIn(0, yMax)].toInt() and 0xFF
+                                val y4 = yBytes[(yRow2 + sx2 * yPixStride).coerceIn(0, yMax)].toInt() and 0xFF
+                                (y1 + y2 + y3 + y4) shr 2
+                            } else {
+                                yBytes[yIdx].toInt() and 0xFF
+                            }
                             val uvCol = sx shr 1
                             val uIdx = (uvRowU + uvCol * uPixStride).coerceIn(0, uMax)
                             val vIdx = (uvRowV + uvCol * vPixStride).coerceIn(0, vMax)
 
-                            val yVal = (yBytes[yIdx].toInt() and 0xFF) - 16
+                            val yVal = yRaw - 16
                             val uVal = (uBytes[uIdx].toInt() and 0xFF) - 128
                             val vVal = (vBytes[vIdx].toInt() and 0xFF) - 128
 

@@ -576,7 +576,6 @@ Available actions (use only these, only when the user asks for something they do
 {"do":"follow","on":true|false}
 {"do":"hands","on":true|false}
 {"do":"recenter"}
-{"do":"pin"}   (pin the active window to the real-world wall or desk via ARCore anchor)
 {"do":"diagnostics","on":true|false}   (show or hide the compact FPS / battery / tracking pill)
 {"do":"music","mood":"calm|cosmic|pulse"}   {"do":"music_stop"}
 {"do":"scan"}   (look through the camera and describe what is in front of the user)

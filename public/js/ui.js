@@ -175,10 +175,11 @@ const selectable = (o) => !!(o && o.userData.gaze && o.userData.gaze.onSelect);
 
 // Snap tuning (radians). Hand pull is 0 so the pointer reticle stays 100% coincided with the thumb-index midpoint.
 const SNAP = {
-  hand: { grab: 0.045, hold: 0.075, pull: 0 },
+  hand: { grab: 0.048, hold: 0.078, pull: 0 },
+  gaze: { grab: 0.034, hold: 0.054, pull: 0.52 },
   tracker: { grab: 0.014, hold: 0.022, pull: 0.14 },
   maxRadius: 0.2,          // only things smaller than this (m) are magnetic: buttons, icons, cards
-  ease: 15,                // crisp snap-in and release (almost 2x faster)
+  ease: 16,                // crisp snap-in and release
 };
 
 class Pointer {
@@ -226,7 +227,7 @@ export class Gaze {
     this.handsOff = false;     // a game uses the hands: they stop being pointers
     this.hideReticles = false; // a game hides the pointer rings
     this.snapGrid = true;      // soft height & 15-deg angle snap when dragging windows
-    this.pinIntercept = null;  // optional wall-pin callback (dir) => bool when clicking empty space
+    this.gazePinchMode = false;// Vision-Pro mode: look to aim, pinch anywhere with either hand to click/drag
     this.primary = this.head;  // the pointer that last acted (its hover/hit are exposed below)
     this._visibleTargets = []; // reused per-frame arrays/pools to avoid GC churn
     this._snapCands = [];
@@ -249,7 +250,7 @@ export class Gaze {
   // Pinch = tap. Pinching a grab bar picks the window up; opening your fingers drops it.
   pinchDown(hand) {
     this.sound.unlock && this.sound.unlock();
-    const p = hand ? this.pointerFor(hand) : this.primary;
+    const p = (this.gazePinchMode && this.head.active) ? this.head : (hand ? this.pointerFor(hand) : this.primary);
     if (this.drag) {
       if (this.drag.pointer === p) this.endDrag();
       return; // the other hand pinching while carrying = resize (handled in update)
@@ -263,20 +264,16 @@ export class Gaze {
       if (this.drag) this.drag.byPinch = true;
       return;
     }
-    if (this.pinIntercept && this.pinIntercept(p.dir)) {
-      p.fired = true;
-      this.sound.click();
-    }
   }
 
   resolveClickTarget(p) {
     if (p.hovered && p.hovered.userData.gaze && (p.hovered.userData.gaze.onPress || p.hovered.userData.gaze.onSelect)) return p.hovered;
-    if (p.lastBtn && performance.now() - (p.lastBtnAt || 0) < 180 && this.targets.has(p.lastBtn) && selectable(p.lastBtn)) return p.lastBtn;
+    if (p.lastBtn && performance.now() - (p.lastBtnAt || 0) < 200 && this.targets.has(p.lastBtn) && selectable(p.lastBtn)) return p.lastBtn;
     return p.hovered;
   }
 
   pinchUp(hand) {
-    const p = hand ? this.pointerFor(hand) : this.primary;
+    const p = (this.gazePinchMode && this.head.active) ? this.head : (hand ? this.pointerFor(hand) : this.primary);
     if (p.pressed) { const m = p.pressed; p.pressed = null; m.userData.gaze.onRelease && m.userData.gaze.onRelease(p.hit); }
     if (this.drag && this.drag.byPinch && this.drag.pointer === p) this.endDrag();
   }
@@ -417,8 +414,8 @@ export class Gaze {
     this.ray.intersectObjects(list, false, hits);
     const direct = hits[0] || null;
     const directLimit = direct ? direct.distance + 0.06 : Infinity;
-    const magnetic = p.isHand;
-    const tune = p.id === 'tracker' ? SNAP.tracker : SNAP.hand;
+    const magnetic = p.isHand || (this.gazePinchMode && p === this.head);
+    const tune = p.id === 'tracker' ? SNAP.tracker : (p === this.head ? SNAP.gaze : SNAP.hand);
 
     let target = null;
     let hit = null;
@@ -493,14 +490,21 @@ export class Gaze {
     const hands = this.hand ? this.hand.list : [];
     const trackerOn = !this.handsOff && !!(this.tracker && this.tracker.active);
     let anyHandActive = false;
-    for (let i = 0; i < hands.length; i++) { if (hands[i] && hands[i].active) { anyHandActive = true; break; } }
-    this.usingHand = !this.handsOff && (trackerOn || anyHandActive);
+    let maxHandPinch = 0;
+    for (let i = 0; i < hands.length; i++) {
+      if (hands[i] && hands[i].active) {
+        anyHandActive = true;
+        if (hands[i].pinch > maxHandPinch) maxHandPinch = hands[i].pinch;
+      }
+    }
+    const gazePinchActive = !this.handsOff && this.gazePinchMode && anyHandActive && !trackerOn;
+    this.usingHand = !this.handsOff && (trackerOn || (anyHandActive && !gazePinchActive));
     this.head.active = !this.usingHand;
     if (this.head.active) cam.getWorldDirection(this.head.dir);
     for (let i = 0; i < this.handPointers.length; i++) {
       const p = this.handPointers[i];
       const h = hands[i];
-      const on = !this.handsOff && !!(h && h.active);
+      const on = !this.handsOff && !gazePinchActive && !!(h && h.active);
       if (!on && p.active) { p.hovered = null; p.locked = null; p.hit = null; }
       if (on && !p.active) p.aim.copy(h.dir);
       p.active = on;
@@ -530,9 +534,10 @@ export class Gaze {
       if (g.enabled && !g.enabled()) continue;
       list.push(t);
     }
-    // Only compute magnetic snap spheres when a hand or laser pointer is active.
-    const cands = this.usingHand ? this.snapCandidates(list) : this._snapCands;
-    if (!this.usingHand) cands.length = 0;
+    // Compute magnetic snap spheres when hand/laser pointer or Vision-Pro Gaze-Pinch mode is active.
+    const wantSnap = this.usingHand || gazePinchActive;
+    const cands = wantSnap ? this.snapCandidates(list) : this._snapCands;
+    if (!wantSnap) cands.length = 0;
 
     for (const p of this.pointers) {
       p.progress = 0;
@@ -549,6 +554,8 @@ export class Gaze {
       const g = target && target.userData.gaze;
       if (p.isHand) {
         p.progress = p.src ? p.src.pinch : 0;   // with a hand you pinch instead of waiting
+      } else if (gazePinchActive) {
+        p.progress = maxHandPinch;              // Vision-Pro Gaze-Aim + Hand-Pinch: pinch anywhere to select
       } else if (g && g.dwell && !p.fired && !this.drag) {
         p.dwell += dt;
         p.progress = p.dwell / this.DWELL;

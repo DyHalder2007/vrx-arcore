@@ -77,6 +77,9 @@ es.onmessage = async (e) => {
       const entry = pcs.get(m.from);
       if (entry.remote) await entry.pc.addIceCandidate(m.candidate).catch(() => {});
       else entry.pending.push(m.candidate);
+    } else if (m.type === 'screen-switch') {
+      log('VR requested a monitor switch — pick a display/window in the browser prompt (or click Share screen).');
+      share().catch(() => {});
     } else if (m.type === 'screen-close') {
       phones.delete(m.from);
       drop(m.from);
