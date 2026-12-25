@@ -57,12 +57,11 @@
     text-align: center;
   }
   .logo {
-    width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 18px;
-    display: grid; place-items: center;
-    background: linear-gradient(135deg, rgba(46,230,255,.25), rgba(176,107,255,.25));
-    border: 1px solid rgba(46, 230, 255, 0.4);
-    box-shadow: 0 0 30px rgba(46, 230, 255, 0.25);
+    width: 82px; height: 82px; margin: 0 auto 14px; border-radius: 22px;
+    display: grid; place-items: center; overflow: hidden;
+    box-shadow: 0 0 34px rgba(46, 230, 255, 0.34);
   }
+  .logo img { width: 100%; height: 100%; display: block; }
   h1 {
     margin: 0; font-size: 30px; letter-spacing: 0.18em; font-weight: 800;
     background: linear-gradient(90deg, var(--accent), var(--accent2));
@@ -164,14 +163,11 @@
 
 <section id="start">
   <div class="card">
-    <div class="logo" aria-hidden="true">
-      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#2ee6ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M3 8.5C3 7.1 4.1 6 5.5 6h13C19.9 6 21 7.1 21 8.5v6c0 1.4-1.1 2.5-2.5 2.5h-3.2c-.8 0-1.5-.5-1.8-1.2l-.6-1.4a1 1 0 0 0-1.8 0l-.6 1.4c-.3.7-1 1.2-1.8 1.2H5.5C4.1 17 3 15.9 3 14.5v-6Z"/>
-        <circle cx="7.8" cy="11.3" r="1.6"/><circle cx="16.2" cy="11.3" r="1.6"/>
-      </svg>
+    <div class="logo">
+      <img src="assets/logo.svg" alt="VR-X ARCore Logo" width="82" height="82">
     </div>
-    <h1>NEOVIEW</h1>
-    <p class="sub">Spatial OS for your phone VR box</p>
+    <h1>VR-X ARCORE</h1>
+    <p class="sub">6-DOF Mixed-Reality Spatial OS</p>
 
     <button id="startBtn" type="button">START VR</button>
     <p id="status">Needs camera + motion access.</p>
