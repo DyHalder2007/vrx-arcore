@@ -1,5 +1,5 @@
-// Widgets: a big clock, a world clock and a system panel, floating around you.
-import { makeWindow, placeInFront, Presence, font } from '../ui.js';
+// Widgets: a big clock, a world clock, a system panel, and a Pomodoro focus timer floating around you.
+import { makeWindow, pillButton, placeInFront, Presence, font } from '../ui.js';
 
 const CITIES = [
   ['Mumbai', 'Asia/Kolkata'], ['Dubai', 'Asia/Dubai'], ['London', 'Europe/London'],
@@ -92,6 +92,53 @@ export function createWidgets(ctx) {
     });
   });
 
+  // 4. Pomodoro Focus Timer
+  let pomRunning = false;
+  let pomBreak = false;
+  let pomLeft = 25 * 60;
+  const pomWin = widget(0.46, 0.30, 0, -0.34, (c, W, H, u) => {
+    const mm = String(Math.floor(pomLeft / 60)).padStart(2, '0');
+    const ss = String(pomLeft % 60).padStart(2, '0');
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillStyle = pomBreak ? '#30d158' : '#ff9f0a';
+    c.font = font(700, 2.2 * u);
+    c.fillText(pomBreak ? '☕ Break Timer' : '🍅 Focus Timer', 3.4 * u, 3.8 * u);
+    c.textAlign = 'center';
+    c.fillStyle = '#fff';
+    c.font = font(200, 8.2 * u);
+    c.fillText(`${mm}:${ss}`, W / 2, H * 0.44);
+  });
+  const pomStartBtn = pillButton(ctx, {
+    w: 0.14, h: 0.046, label: () => (pomRunning ? '⏸ Pause' : '▶ Start'),
+    active: () => pomRunning, accent: '#30d158',
+    onSelect: () => { pomRunning = !pomRunning; pomStartBtn.userData.redraw(); pomWin.win.redraw(); },
+  });
+  pomStartBtn.position.set(-0.135, -0.095, 0);
+  const pomModeBtn = pillButton(ctx, {
+    w: 0.13, h: 0.046, label: () => (pomBreak ? '25m' : '5m'),
+    onSelect: () => {
+      pomBreak = !pomBreak;
+      pomRunning = false;
+      pomLeft = (pomBreak ? 5 : 25) * 60;
+      pomStartBtn.userData.redraw();
+      pomModeBtn.userData.redraw();
+      pomWin.win.redraw();
+    },
+  });
+  pomModeBtn.position.set(0.01, -0.095, 0);
+  const pomResetBtn = pillButton(ctx, {
+    w: 0.12, h: 0.046, label: '↺ Reset',
+    onSelect: () => {
+      pomRunning = false;
+      pomLeft = (pomBreak ? 5 : 25) * 60;
+      pomStartBtn.userData.redraw();
+      pomWin.win.redraw();
+    },
+  });
+  pomResetBtn.position.set(0.145, -0.095, 0);
+  pomWin.win.content.add(pomStartBtn, pomModeBtn, pomResetBtn);
+
   let lastSec = -1;
   return {
     get groups() { return widgets.map((w) => w.win.group); },
@@ -108,6 +155,15 @@ export function createWidgets(ctx) {
       const sec = Math.floor(Date.now() / 1000);
       const tick = sec !== lastSec;
       lastSec = sec;
+      if (tick && pomRunning) {
+        if (pomLeft > 0) pomLeft--;
+        if (pomLeft === 0) {
+          pomRunning = false;
+          pomStartBtn.userData.redraw();
+          ctx.sound.blip(880, 0.18, 0.07, 'sine', 1.25);
+          ctx.toast(pomBreak ? '☕ Break finished! Ready to focus.' : '🍅 Focus session complete! Take a 5-min break.', 3200);
+        }
+      }
       for (const w of widgets) {
         w.p.update(dt);
         if (tick && w.win.group.visible) w.win.redraw();

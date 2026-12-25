@@ -21,6 +21,9 @@ import { createArc } from './js/apps/arc.js';
 import { createRepulsor } from './js/apps/repulsor.js';
 import { createBoxing } from './js/apps/boxing.js';
 import { createJarvisPanel } from './js/apps/jarvis-panel.js';
+import { createControlCenter } from './js/apps/control-center.js';
+import { createNotesApp } from './js/apps/notes.js';
+import { createPhotosApp } from './js/apps/photos.js';
 import { saveLayout, loadLayout, saveLastWorkspace, restoreLastWorkspace } from './js/layouts.js';
 import { Cast } from './js/cast.js';
 import { Jarvis, primeVoice } from './js/jarvis.js';
@@ -133,7 +136,7 @@ let threeReady = false;
 // fovAdj: fine-tunes how well virtual things stay locked to the room (%).
 // follow: windows come with you when you turn your head (off = they stay where you put them).
 // hands: point and pinch with your hand instead of your head.
-const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: true, maxHands: 2, tracker: true, pcAudio: true, jarvisWake: true, lowLightBoost: false, autoRestore: false };
+const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: true, maxHands: 2, tracker: true, pcAudio: true, jarvisWake: true, lowLightBoost: false, autoRestore: false, travelMode: false };
 const SETTINGS_KEY = 'neoview.settings.v2';
 const settings = loadSettings();
 const CAM_FOV = { ultra: 104, main: 66 }; // horizontal FOV of each iPhone camera (4:3)
@@ -510,7 +513,9 @@ let dragPitch = 0;
 const _gyroQ = new THREE.Quaternion();
 function updateHead() {
   if (ARCORE_MODE && arcoreState.hasPose && !arcoreState.cameraOff && !arcoreState.waitingFreshPose) {
-    camera.position.copy(arcoreState.rawPos).sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
+    if (!settings.travelMode) {
+      camera.position.copy(arcoreState.rawPos).sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
+    }
     camera.quaternion.copy(arcoreState.arcoreYawQuat).multiply(arcoreState.rawQuat);
     return;
   }
@@ -819,6 +824,9 @@ const APP_FACTORIES = {
   youtube: createWebPanel,
   // 3D Holographic J.A.R.V.I.S. Control Panel (Gemini AI).
   jarvis: createJarvisPanel,
+  control: createControlCenter,
+  notes: createNotesApp,
+  photos: createPhotosApp,
 };
 
 // Immersion: 0 = your room (passthrough) … 1 = fully inside the environment.
@@ -1261,6 +1269,29 @@ function initThree() {
       ctx.toast(count === 1 ? '⚡ 1-Hand Fast Mode ON (2× faster tracking)' : '🙌 2-Hand Mode ON (supports 2-hand resize)', 2000);
     },
     focusDimOn: () => focusDimOn,
+    travelModeOn: () => !!settings.travelMode,
+    setTravelMode: (on) => {
+      settings.travelMode = !!on;
+      saveSettings();
+      if (!on && ARCORE_MODE && arcoreState.hasPose) {
+        arcoreState.originPos.copy(arcoreState.rawPos);
+        arcoreState.posOffset.copy(camera.position);
+      }
+      ctx.toast(on ? '✈️ Travel Mode ON (3-DOF vehicle stabilized)' : '✈️ Travel Mode OFF (6-DOF room tracking)', 2200);
+    },
+    recenterAll: () => {
+      recenter();
+      ctx.toast('🎯 Workspace recentered in front of you', 1600);
+    },
+    closeAllApps: () => {
+      for (const id in apps) {
+        try { if (apps[id] && apps[id].isOpen) apps[id].close(); } catch (_) {}
+      }
+      ctx.minimized.length = 0;
+      ctx.minimizedRev++;
+      ctx.sound.whoosh();
+      ctx.toast('✕ Closed all open apps', 1500);
+    },
     lowLightOn: () => !!settings.lowLightBoost,
     setLowLight: (on) => {
       settings.lowLightBoost = !!on;

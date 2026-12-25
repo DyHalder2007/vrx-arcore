@@ -349,6 +349,26 @@ export class Gaze {
     this.sound.tick();
   }
 
+  // 1-Hand visionOS Corner Resize: hold & slide right -> larger, slide left -> smaller.
+  startResizeSlide(obj, { onDrop } = {}) {
+    const p = this.firing || this.primary;
+    obj.getWorldPosition(_p);
+    this.camera.getWorldPosition(_o);
+    const ray = _p.clone().sub(_o);
+    const dist0 = Math.max(0.55, ray.length());
+    if (ray.lengthSq() < 1e-6) ray.set(0, 0, -1); else ray.normalize();
+    const right = new THREE.Vector3(0, 1, 0).cross(ray.clone().negate());
+    if (right.lengthSq() < 1e-4) right.set(1, 0, 0); else right.normalize();
+    const startAngle = Math.atan2(p.dir.dot(right), Math.max(0.1, p.dir.dot(ray)));
+    const scale0 = obj.scale.x || 1;
+    this.drag = {
+      mode: 'resize', obj, pointer: p, ray, right, dist0, dist: dist0, startAngle, still: 0, onDrop, scale0, curScale: scale0,
+    };
+    p.hovered = null;
+    p.locked = null;
+    this.sound.tick();
+  }
+
   endDrag() {
     if (!this.drag) return;
     const d = this.drag;
@@ -599,6 +619,24 @@ export class Gaze {
   updateDrag(p, dt) {
     const dr = this.drag;
     const obj = dr.obj;
+    if (dr.mode === 'resize') {
+      const curAngle = Math.atan2(p.dir.dot(dr.right), Math.max(0.1, p.dir.dot(dr.ray)));
+      const deltaAngle = curAngle - dr.startAngle;
+      const targetScale = clamp(dr.scale0 * (1 + deltaAngle * 2.2), 0.5, 2.1);
+      dr.curScale = damp(dr.curScale, targetScale, 14, dt);
+      obj.scale.setScalar(dr.curScale);
+      if (obj.userData && obj.userData.refreshCurve) obj.userData.refreshCurve();
+      p.dist = damp(p.dist, dr.dist, 12, dt);
+      p.hovered = null;
+      if (dr.byPinch && p.isHand) {
+        p.progress = 1;
+      } else {
+        dr.still = p.turnSpeed < 0.22 ? dr.still + dt : Math.max(0, dr.still - dt * 3);
+        p.progress = Math.min(1, dr.still / 1.3);
+        if (dr.still > 1.3) this.endDrag();
+      }
+      return;
+    }
     if (dr.mode === 'depth') {
       const curAngle = Math.atan2(p.dir.dot(dr.right), Math.max(0.1, p.dir.dot(dr.ray)));
       const deltaAngle = curAngle - dr.startAngle;
@@ -878,8 +916,36 @@ export function makeOrnament(ctx, owner, { y, onClose, scale = 1 }) {
       });
     },
   });
-  depthBar.position.x = 0.125;
+  depthBar.position.x = 0.115;
   g.add(depthBar);
+
+  // 1-Hand visionOS Corner Resize handle: pinch & slide right -> larger, left -> smaller.
+  const resizeBtn = makeButton(ctx, {
+    w: 0.052, h: 0.036, grow: 0.16, lift: 0.005,
+    draw: (c, W, H) => {
+      roundRect(c, W * 0.08, H * 0.16, W * 0.84, H * 0.68, H * 0.34);
+      c.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      c.fill();
+      c.lineWidth = 1.6;
+      c.strokeStyle = 'rgba(255,255,255,0.75)';
+      c.stroke();
+      c.fillStyle = '#fff';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.font = font(700, H * 0.44);
+      c.fillText('⤢', W / 2, H / 2 + 0.5);
+    },
+    onSelect: () => {
+      ctx.gaze.startResizeSlide(owner, {
+        onDrop: () => {
+          pinPanelInWorld(ctx, owner);
+          ctx.toast(`⤢ Scale: ${Math.round((owner.scale.x || 1) * 100)}%`, 1300);
+        },
+      });
+    },
+  });
+  resizeBtn.position.x = 0.215;
+  g.add(resizeBtn);
 
   // Minimize button (yellow glass circle with '-') -> sends panel to the Minimized Panels bar
   const minBtn = iconButton(ctx, {

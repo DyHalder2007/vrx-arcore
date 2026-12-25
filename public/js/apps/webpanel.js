@@ -52,35 +52,32 @@ export function createWebPanel(ctx) {
   }
 
   function voiceSearch() {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      ctx.toast('Voice search not supported in this browser', 2200);
-      return;
-    }
-    if (listening && rec) {
-      try { rec.stop(); } catch (_) {}
+    if (listening) {
       listening = false;
+      if (ctx.stopDictation) ctx.stopDictation();
       voiceBtn.userData.redraw();
       return;
     }
-    try {
-      rec = new SR();
-      rec.lang = 'en-US';
-      rec.interimResults = false;
-      listening = true;
-      voiceBtn.userData.redraw();
-      ctx.toast('🎙️ Say a YouTube video or website to open…', 2400);
-      rec.onresult = (e) => {
-        const text = e.results && e.results[0] && e.results[0][0] ? e.results[0][0].transcript.trim() : '';
-        if (text) searchYouTube(text);
-      };
-      rec.onerror = () => { listening = false; voiceBtn.userData.redraw(); };
-      rec.onend = () => { listening = false; voiceBtn.userData.redraw(); };
-      rec.start();
-    } catch (_) {
-      listening = false;
-      voiceBtn.userData.redraw();
+    if (!ctx.startDictation) {
+      ctx.toast('Voice search unavailable', 2200);
+      return;
     }
+    listening = true;
+    voiceBtn.userData.redraw();
+    ctx.toast('🎙️ Say a YouTube video or website to open…', 2400);
+    const ok = ctx.startDictation({
+      onFinal: (txt) => {
+        listening = false;
+        voiceBtn.userData.redraw();
+        if (txt) searchYouTube(txt);
+      },
+      onError: (msg) => {
+        listening = false;
+        voiceBtn.userData.redraw();
+        ctx.toast(`🎙️ ${msg}`, 2400);
+      },
+    });
+    if (!ok) { listening = false; voiceBtn.userData.redraw(); }
   }
 
   function pinLastQuery() {

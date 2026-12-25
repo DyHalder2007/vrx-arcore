@@ -8,8 +8,10 @@ import { drawIcon } from './icons.js';
 
 // Each app: one flat tint + a white line glyph (icons.js). Nothing else.
 export const APPS = [
+  { id: 'control', name: 'Control', tint: '#2a5cff', line: '#b8e2ff' },
   { id: 'environments', name: 'Environments', tint: '#2f7cf6' },
   { id: 'cinema', name: 'Cinema', tint: '#f2464f' },
+  { id: 'photos', name: 'Photos', tint: '#ff9500' },
   { id: 'planets', name: 'Planets', tint: '#7d5cf0' },
   { id: 'arc', name: 'ARC', tint: '#0e3550', line: '#7fe0ff' },
   { id: 'showroom', name: 'Showroom', tint: '#1fb88a' },
@@ -17,6 +19,7 @@ export const APPS = [
   { id: 'boxing', name: 'Boxing', tint: '#5c0d12', line: '#e9c46a' },
   { id: 'walk', name: 'Walk', tint: '#5a3d16', line: '#f3d77a' },
   { id: 'music', name: 'Music', tint: '#f0386b' },
+  { id: 'notes', name: 'Notes', tint: '#d4a017', line: '#fff7cc' },
   { id: 'widgets', name: 'Widgets', tint: '#f29a1c' },
   { id: 'display', name: 'Display', tint: '#6e6e78' },
   { id: 'desktop', name: 'PC Screen', tint: '#1d8ff2' },
@@ -81,10 +84,10 @@ export function createHome(ctx) {
   }
 
   const icons = [];
-  const rows = [APPS.slice(0, 7), APPS.slice(7)];
+  const rows = [APPS.slice(0, 9), APPS.slice(9)];
   rows.forEach((row, r) => {
     row.forEach((app, i) => {
-      const x = (i - (row.length - 1) / 2) * 0.195;
+      const x = (i - (row.length - 1) / 2) * 0.178;
       const y = r === 0 ? 0.1 : -0.17;
       const holder = new THREE.Group();
       const a = x / DIST;
