@@ -17,8 +17,8 @@ const ROWS_UPPER = [
 export function createKeyboardApp(ctx) {
   let shift = false;
   let buffer = '';
+  let interim = '';
   let listening = false;
-  let rec = null;
 
   function sendPc(payload) {
     fetch('/pc/input', {
@@ -51,41 +51,55 @@ export function createKeyboardApp(ctx) {
     win.redraw();
   }
 
+  function stopListening() {
+    listening = false;
+    interim = '';
+    if (ctx.stopDictation) ctx.stopDictation();
+    dictBtn.userData.redraw();
+    win.redraw();
+  }
+
   function toggleDictation() {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      ctx.toast('Voice dictation not supported in this browser', 2200);
+    if (listening) {
+      stopListening();
       return;
     }
-    if (listening && rec) {
-      try { rec.stop(); } catch (_) {}
-      listening = false;
-      dictBtn.userData.redraw();
-      win.redraw();
+    if (!ctx.startDictation) {
+      ctx.toast('Voice dictation unavailable', 2200);
       return;
     }
-    try {
-      rec = new SR();
-      rec.lang = 'en-US';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      listening = true;
-      dictBtn.userData.redraw();
-      win.redraw();
-      ctx.toast('🎙️ Listening… speak to type on PC', 2200);
-      rec.onresult = (e) => {
-        const text = e.results && e.results[0] && e.results[0][0] ? e.results[0][0].transcript.trim() : '';
-        if (text) {
-          typeText(text);
-          ctx.toast(`Typed: "${text}"`, 1800);
+    listening = true;
+    interim = '';
+    dictBtn.userData.redraw();
+    win.redraw();
+    ctx.toast('🎙️ Listening… speak to type on PC', 2200);
+    const ok = ctx.startDictation({
+      onPartial: (txt) => {
+        interim = txt;
+        win.redraw();
+      },
+      onFinal: (txt) => {
+        listening = false;
+        interim = '';
+        if (txt) {
+          typeText(txt);
+          ctx.toast(`Typed: "${txt}"`, 1800);
         }
-      };
-      rec.onerror = () => { listening = false; dictBtn.userData.redraw(); win.redraw(); };
-      rec.onend = () => { listening = false; dictBtn.userData.redraw(); win.redraw(); };
-      rec.start();
-    } catch (_) {
+        dictBtn.userData.redraw();
+        win.redraw();
+      },
+      onError: (msg) => {
+        listening = false;
+        interim = '';
+        dictBtn.userData.redraw();
+        win.redraw();
+        ctx.toast(`🎙️ ${msg}`, 2600);
+      },
+    });
+    if (!ok) {
       listening = false;
       dictBtn.userData.redraw();
+      win.redraw();
     }
   }
 
@@ -97,7 +111,7 @@ export function createKeyboardApp(ctx) {
       c.textBaseline = 'middle';
       c.textAlign = 'left';
       c.font = font(700, 2.4 * u);
-      c.fillText(listening ? '🎙️ Listening…' : '⌨️ Spatial Keyboard (PC Input)', 3.5 * u, 3.8 * u);
+      c.fillText(listening ? '🎙️ Listening… speak now' : '⌨️ Spatial Keyboard (PC Input)', 3.5 * u, 3.8 * u);
       // Live text buffer bar
       roundRect(c, 3.2 * u, 6.2 * u, W - 6.4 * u, 5.2 * u, 1.4 * u);
       c.fillStyle = 'rgba(10, 18, 32, 0.72)';
@@ -105,8 +119,9 @@ export function createKeyboardApp(ctx) {
       c.lineWidth = 1.5;
       c.strokeStyle = listening ? '#30d158' : 'rgba(95, 216, 255, 0.45)';
       c.stroke();
-      const shown = buffer || 'Tap keys or Dictate to type on your laptop…';
-      c.fillStyle = buffer ? '#ffffff' : 'rgba(255,255,255,0.45)';
+      const liveText = interim ? (buffer ? `${buffer} ${interim}` : interim) : buffer;
+      const shown = liveText || (listening ? 'Listening for your voice…' : 'Tap keys or Dictate to type on your laptop…');
+      c.fillStyle = interim ? '#7ef0a6' : (buffer ? '#ffffff' : 'rgba(255,255,255,0.45)');
       c.font = font(500, fitText(c, shown, 500, 2.0 * u, W - 10 * u));
       c.fillText(shown, 5 * u, 8.8 * u);
     },
@@ -211,7 +226,7 @@ export function createKeyboardApp(ctx) {
       ctx.sound.whoosh();
     },
     close() {
-      if (listening && rec) { try { rec.stop(); } catch (_) {} listening = false; }
+      if (listening) stopListening();
       presence.hide();
     },
     update(t, dt) { presence.update(dt); },

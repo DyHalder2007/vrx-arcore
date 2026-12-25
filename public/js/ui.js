@@ -915,10 +915,17 @@ export function applyPlaneCurve(mesh, R) {
     geo.userData.baseX = bx;
   }
   const bx = geo.userData.baseX;
-  for (let i = 0; i < pos.count; i++) {
-    const theta = bx[i] / R;
-    pos.setX(i, R * Math.sin(theta));
-    pos.setZ(i, R * (1 - Math.cos(theta)));
+  if (!R || R <= 0) {
+    for (let i = 0; i < pos.count; i++) {
+      pos.setX(i, bx[i]);
+      pos.setZ(i, 0);
+    }
+  } else {
+    for (let i = 0; i < pos.count; i++) {
+      const theta = bx[i] / R;
+      pos.setX(i, R * Math.sin(theta));
+      pos.setZ(i, R * (1 - Math.cos(theta)));
+    }
   }
   pos.needsUpdate = true;
   geo.computeBoundingSphere();
@@ -926,10 +933,10 @@ export function applyPlaneCurve(mesh, R) {
 }
 
 export function registerCurvedPanel(group, { meshes = [], childGroups = [], radiusScale = 1.35 } = {}) {
-  const entry = { group, meshes, childGroups, radiusScale, lastR: 0 };
+  const entry = { group, meshes, childGroups, radiusScale, lastR: -1 };
   _curvedPanels.add(entry);
   group.userData.refreshCurve = () => {
-    entry.lastR = 0;
+    entry.lastR = -1;
     for (const cg of entry.childGroups) {
       if (!cg) continue;
       for (const ch of cg.children) delete ch.userData._curveBase;
@@ -946,11 +953,14 @@ export function updateAllPanelCurves(ctx) {
   for (const e of _curvedPanels) {
     const g = e.group;
     if (!g.visible || !g.parent) continue;
-    g.getWorldPosition(_cpObj);
-    const d = Math.max(0.55, _cpObj.distanceTo(_cpCam));
-    const sc = Math.max(0.25, g.scale.x || 1);
-    const R = clamp((d * e.radiusScale) / sc, 0.9, 8.0);
-    if (Math.abs(R - e.lastR) < 0.08) continue;
+    let R = 0;
+    if (e.radiusScale > 0) {
+      g.getWorldPosition(_cpObj);
+      const d = Math.max(0.55, _cpObj.distanceTo(_cpCam));
+      const sc = Math.max(0.25, g.scale.x || 1);
+      R = clamp((d * e.radiusScale) / sc, 0.72, 8.0);
+    }
+    if (e.lastR >= 0 && Math.abs(R - e.lastR) < 0.08) continue;
     e.lastR = R;
     for (const m of e.meshes) applyPlaneCurve(m, R);
     for (const cg of e.childGroups) {
@@ -961,10 +971,15 @@ export function updateAllPanelCurves(ctx) {
           ch.userData._curveBase = { x: ch.position.x, y: ch.position.y, z: ch.position.z };
         }
         const b = ch.userData._curveBase;
-        const wx = b.x * cgScale;
-        const theta = wx / R;
-        ch.position.set((R * Math.sin(theta)) / cgScale, b.y, b.z + (R * (1 - Math.cos(theta))) / cgScale);
-        ch.rotation.y = -theta;
+        if (R <= 0) {
+          ch.position.set(b.x, b.y, b.z);
+          ch.rotation.y = 0;
+        } else {
+          const wx = b.x * cgScale;
+          const theta = wx / R;
+          ch.position.set((R * Math.sin(theta)) / cgScale, b.y, b.z + (R * (1 - Math.cos(theta))) / cgScale);
+          ch.rotation.y = -theta;
+        }
       }
     }
   }
@@ -1057,8 +1072,14 @@ export class Toast {
 // ---------------------------------------------------------------------------
 // UI sounds (tiny synthesized clicks).
 // ---------------------------------------------------------------------------
+const _audCam = new THREE.Vector3();
+const _audFwd = new THREE.Vector3();
+const _audUp = new THREE.Vector3();
+const _audObj = new THREE.Vector3();
+const _audQ = new THREE.Quaternion();
+
 export class Sound {
-  constructor() { this.ac = null; }
+  constructor() { this.ac = null; this.spatials = []; }
   unlock() {
     try {
       if (!this.ac) {
@@ -1083,6 +1104,62 @@ export class Sound {
       if (this.ac.state !== 'running') this.ac.resume().catch(() => {});
     } catch (_) { /* no audio */ }
     return this.ac;
+  }
+  // Create a 3D HRTF spatial audio bus anchored to a Three.js panel/group in world space.
+  createSpatialBus(targetGroup) {
+    const ac = this.unlock();
+    if (!ac || !ac.createPanner || !this.bus) return this.bus;
+    try {
+      const panner = ac.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 1.25;
+      panner.maxDistance = 14;
+      panner.rolloffFactor = 0.75;
+      panner.connect(this.bus);
+      this.spatials.push({ panner, target: targetGroup });
+      return panner;
+    } catch (_) {
+      return this.bus;
+    }
+  }
+  // Sync Web Audio AudioListener & all 3D spatial panners with the head camera every few frames.
+  updateSpatial(camera) {
+    if (!this.ac || !this.spatials.length || !camera || this.ac.state !== 'running') return;
+    const L = this.ac.listener;
+    if (!L) return;
+    camera.getWorldPosition(_audCam);
+    camera.getWorldQuaternion(_audQ);
+    _audFwd.set(0, 0, -1).applyQuaternion(_audQ);
+    _audUp.set(0, 1, 0).applyQuaternion(_audQ);
+    const t = this.ac.currentTime;
+    try {
+      if (L.positionX) {
+        L.positionX.setValueAtTime(_audCam.x, t);
+        L.positionY.setValueAtTime(_audCam.y, t);
+        L.positionZ.setValueAtTime(_audCam.z, t);
+        L.forwardX.setValueAtTime(_audFwd.x, t);
+        L.forwardY.setValueAtTime(_audFwd.y, t);
+        L.forwardZ.setValueAtTime(_audFwd.z, t);
+        L.upX.setValueAtTime(_audUp.x, t);
+        L.upY.setValueAtTime(_audUp.y, t);
+        L.upZ.setValueAtTime(_audUp.z, t);
+      } else if (L.setPosition) {
+        L.setPosition(_audCam.x, _audCam.y, _audCam.z);
+        L.setOrientation(_audFwd.x, _audFwd.y, _audFwd.z, _audUp.x, _audUp.y, _audUp.z);
+      }
+      for (const s of this.spatials) {
+        if (!s.target || !s.target.visible) continue;
+        s.target.getWorldPosition(_audObj);
+        if (s.panner.positionX) {
+          s.panner.positionX.setValueAtTime(_audObj.x, t);
+          s.panner.positionY.setValueAtTime(_audObj.y, t);
+          s.panner.positionZ.setValueAtTime(_audObj.z, t);
+        } else if (s.panner.setPosition) {
+          s.panner.setPosition(_audObj.x, _audObj.y, _audObj.z);
+        }
+      }
+    } catch (_) {}
   }
   get stream() { return this.streamDest ? this.streamDest.stream : null; }
   // Lower everything (music, UI sounds) while JARVIS talks, then bring it back smoothly.

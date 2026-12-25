@@ -90,7 +90,22 @@ export function createCinema(ctx) {
     return t;
   }
 
+  const spatialAttached = new WeakSet();
+  let cinemaBus = null;
+  function attachSpatialAudio(v) {
+    if (!v || spatialAttached.has(v)) return;
+    const ac = ctx.sound.unlock();
+    if (!ac || !ac.createMediaElementSource) return;
+    try {
+      if (!cinemaBus) cinemaBus = ctx.sound.createSpatialBus ? ctx.sound.createSpatialBus(group) : ctx.sound.bus;
+      const src = ac.createMediaElementSource(v);
+      src.connect(cinemaBus);
+      spatialAttached.add(v);
+    } catch (_) {}
+  }
+
   function play(v) {
+    attachSpatialAudio(v);
     v.muted = false;
     v.play().catch(() => {
       // iOS: sound needs a tap first. Start muted; the next tap anywhere unmutes it.

@@ -245,7 +245,10 @@ export function createMusic(ctx) {
   function play() {
     const ac = ctx.sound.unlock();
     if (!ac) { ctx.toast('Audio is not available'); return; }
-    if (!engine) engine = new Ambient(ac, ctx.sound.bus);
+    if (!engine) {
+      const spatialOut = ctx.sound.createSpatialBus ? ctx.sound.createSpatialBus(win.group) : ctx.sound.bus;
+      engine = new Ambient(ac, spatialOut);
+    }
     engine.start(moodId);
     ring.visible = true;
     const col = new THREE.Color(MOODS[moodId].color);

@@ -102,15 +102,16 @@ export function createDisplayApp(ctx) {
     return tg;
   });
 
-  // Quick Native Hardware Controls + Auto-Restore Workspace
+  // Quick Native Hardware Controls + Room Dim + Auto-Restore Workspace
   const quickBtns = [
-    { w: 0.12, label: '🔉 Vol−', active: () => false, act: () => ctx.adjustVolume && ctx.adjustVolume(-1) },
-    { w: 0.12, label: '🔊 Vol+', active: () => false, act: () => ctx.adjustVolume && ctx.adjustVolume(1) },
-    { w: 0.18, label: '🌙 Night Boost', active: () => !!(ctx.lowLightOn && ctx.lowLightOn()), act: () => ctx.setLowLight && ctx.setLowLight(!ctx.lowLightOn()) },
-    { w: 0.16, label: '📸 Shot', active: () => false, act: () => ctx.captureScreenshot && ctx.captureScreenshot() },
-    { w: 0.20, label: '💾 Auto-Boot', active: () => !!(ctx.autoRestoreOn && ctx.autoRestoreOn()), act: () => ctx.setAutoRestore && ctx.setAutoRestore(!ctx.autoRestoreOn()) },
+    { w: 0.108, label: '🔉 Vol−', active: () => false, act: () => ctx.adjustVolume && ctx.adjustVolume(-1) },
+    { w: 0.108, label: '🔊 Vol+', active: () => false, act: () => ctx.adjustVolume && ctx.adjustVolume(1) },
+    { w: 0.145, label: '🌙 Night', active: () => !!(ctx.lowLightOn && ctx.lowLightOn()), act: () => ctx.setLowLight && ctx.setLowLight(!ctx.lowLightOn()) },
+    { w: 0.135, label: '🌑 Room Dim', active: () => !!(ctx.focusDimOn && ctx.focusDimOn()), act: () => ctx.setFocusDim && ctx.setFocusDim(!ctx.focusDimOn()) },
+    { w: 0.118, label: '📸 Shot', active: () => false, act: () => ctx.captureScreenshot && ctx.captureScreenshot() },
+    { w: 0.160, label: '💾 Auto-Boot', active: () => !!(ctx.autoRestoreOn && ctx.autoRestoreOn()), act: () => ctx.setAutoRestore && ctx.setAutoRestore(!ctx.autoRestoreOn()) },
   ];
-  let qx = -0.395;
+  let qx = -0.412;
   quickBtns.forEach((q) => {
     const b = pillButton(ctx, {
       w: q.w, h: 0.048, label: q.label, active: q.active, accent: '#30d158',
@@ -118,7 +119,7 @@ export function createDisplayApp(ctx) {
     });
     q.btn = b;
     b.position.set(qx + q.w / 2, -0.295, 0);
-    qx += q.w + 0.012;
+    qx += q.w + 0.010;
     win.content.add(b);
   });
 

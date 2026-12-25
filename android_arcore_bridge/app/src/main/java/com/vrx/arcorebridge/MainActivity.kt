@@ -22,6 +22,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -64,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var handTracker: NativeHandTracker
     private lateinit var webView: WebView
     private var session: Session? = null
+    private var speechRecognizer: SpeechRecognizer? = null
     private var installRequested = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var userCameraEnabled = true
@@ -205,6 +209,21 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setLowLightBoost(enabled: Boolean) {
             renderer.lowLightBoost = enabled
+        }
+
+        @JavascriptInterface
+        fun setPassthroughDim(level: Float) {
+            renderer.dimLevel = level.coerceIn(0f, 0.85f)
+        }
+
+        @JavascriptInterface
+        fun startDictation() {
+            runOnUiThread { beginNativeDictation() }
+        }
+
+        @JavascriptInterface
+        fun stopDictation() {
+            runOnUiThread { endNativeDictation() }
         }
 
         @JavascriptInterface
@@ -468,9 +487,77 @@ class MainActivity : AppCompatActivity() {
         session?.pause()
     }
 
+    private fun emitDictation(text: String, isFinal: Boolean, err: String) {
+        val js = "window.__arcoreDictation&&window.__arcoreDictation(${JSONObject.quote(text)},$isFinal,${JSONObject.quote(err)});"
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun beginNativeDictation() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 102)
+            emitDictation("", true, "Mic permission needed — grant and tap Dictate again")
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            emitDictation("", true, "Android speech service unavailable on this device")
+            return
+        }
+        endNativeDictation()
+        try {
+            val sr = SpeechRecognizer.createSpeechRecognizer(this)
+            speechRecognizer = sr
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val t = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (t.isNotEmpty()) emitDictation(t, false, "")
+                }
+                override fun onResults(results: Bundle?) {
+                    val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    endNativeDictation()
+                    emitDictation(t, true, "")
+                }
+                override fun onError(error: Int) {
+                    val msg = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH -> "No speech heard"
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Listening timed out"
+                        SpeechRecognizer.ERROR_AUDIO -> "Mic busy — try again"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network needed for speech"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mic permission denied"
+                        else -> "Dictation stopped ($error)"
+                    }
+                    endNativeDictation()
+                    emitDictation("", true, msg)
+                }
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            sr.startListening(intent)
+        } catch (e: Exception) {
+            endNativeDictation()
+            emitDictation("", true, e.message ?: "Dictation failed to start")
+        }
+    }
+
+    private fun endNativeDictation() {
+        val sr = speechRecognizer ?: return
+        speechRecognizer = null
+        try { sr.cancel() } catch (_: Throwable) {}
+        try { sr.destroy() } catch (_: Throwable) {}
+    }
+
     override fun onDestroy() {
         telemetryHandler.removeCallbacks(telemetryRunnable)
         VRXNotificationService.onNotification = null
+        endNativeDictation()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         handTracker.close()

@@ -105,6 +105,22 @@ window.__arcoreNotification = (app, title, text) => {
   if (ctx && ctx.jarvis && ctx.jarvis.isOpen) ctx.jarvis.notice(body || app, 4500, { label: app, icon: 'bell' });
   else if (toast) toast.show(msg, 4500);
 };
+window.__arcoreDictation = (text, isFinal, err) => {
+  const d = ctx && ctx._dictation;
+  if (!d) return;
+  const clean = String(text || '').trim();
+  const errStr = String(err || '').trim();
+  if (!isFinal) {
+    if (clean && d.onPartial) d.onPartial(clean);
+    return;
+  }
+  d.finish();
+  if (errStr) {
+    if (d.onError) d.onError(errStr);
+  } else if (d.onFinal) {
+    d.onFinal(clean);
+  }
+};
 
 let stream = null;
 let cameraEnabled = true;
@@ -1102,6 +1118,89 @@ function initThree() {
       if (v > 0) dims[key] = v; else delete dims[key];
       dim = 0;
       for (const k in dims) dim = Math.max(dim, dims[k]);
+      try {
+        if (window.VRXNative && typeof window.VRXNative.setPassthroughDim === 'function') {
+          window.VRXNative.setPassthroughDim(dim);
+        }
+      } catch (_) {}
+    },
+    startDictation: ({ onPartial, onFinal, onError } = {}) => {
+      ctx.stopDictation();
+      if (ctx.jarvis) {
+        try { clearTimeout(ctx.jarvis.wakeTimer); ctx.jarvis.stopListening(); } catch (_) {}
+      }
+      const finish = () => {
+        ctx._dictation = null;
+        if (ctx.jarvis && typeof ctx.jarvis.resumeWake === 'function') ctx.jarvis.resumeWake(600);
+      };
+      if (window.VRXNative && typeof window.VRXNative.startDictation === 'function') {
+        ctx._dictation = { native: true, onPartial, onFinal, onError, finish };
+        try {
+          window.VRXNative.startDictation();
+          return true;
+        } catch (e) {
+          finish();
+          if (onError) onError((e && e.message) || 'Native dictation failed');
+          return false;
+        }
+      }
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        finish();
+        if (onError) onError('Voice dictation requires the VR-X ARCore APK or Chrome');
+        return false;
+      }
+      try {
+        const rec = new SR();
+        rec.lang = 'en-US';
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        let settled = false;
+        const done = () => { if (!settled) { settled = true; finish(); } };
+        rec.onresult = (e) => {
+          let interim = '';
+          let finalTxt = '';
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            const t = e.results[i][0] ? e.results[i][0].transcript : '';
+            if (e.results[i].isFinal) finalTxt += t;
+            else interim += t;
+          }
+          if (interim && onPartial) onPartial(interim.trim());
+          if (finalTxt.trim()) {
+            done();
+            if (onFinal) onFinal(finalTxt.trim());
+          }
+        };
+        rec.onerror = (ev) => {
+          const msg = ev && ev.error ? `Dictation: ${ev.error}` : 'Dictation stopped';
+          done();
+          if (onError) onError(msg);
+        };
+        rec.onend = () => {
+          if (!settled) {
+            done();
+            if (onFinal) onFinal('');
+          }
+        };
+        ctx._dictation = { native: false, rec, finish: done };
+        rec.start();
+        return true;
+      } catch (e) {
+        finish();
+        if (onError) onError((e && e.message) || 'Mic failed to start');
+        return false;
+      }
+    },
+    stopDictation: () => {
+      const d = ctx._dictation;
+      if (!d) return;
+      ctx._dictation = null;
+      if (d.native) {
+        try { if (window.VRXNative && window.VRXNative.stopDictation) window.VRXNative.stopDictation(); } catch (_) {}
+      } else if (d.rec) {
+        try { d.rec.stop(); } catch (_) {}
+      }
+      if (ctx.jarvis && typeof ctx.jarvis.resumeWake === 'function') ctx.jarvis.resumeWake(600);
     },
     launch: (id) => {
       if (!apps[id]) apps[id] = APP_FACTORIES[id](ctx);
@@ -1362,6 +1461,7 @@ function loop(now) {
   if (ctx.diagnostics) ctx.diagnostics.update(t, dt);
   for (const id in apps) apps[id].update(t, dt);
   updateAllPanelCurves(ctx);
+  sound.updateSpatial(camera);
   ctx.jarvis.update(t, dt);
   toast.update(dt);
   _wq.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, anchorYaw); // environment frame: never follows you

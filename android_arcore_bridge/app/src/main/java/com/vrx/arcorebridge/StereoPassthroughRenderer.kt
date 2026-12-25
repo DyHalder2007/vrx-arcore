@@ -40,12 +40,16 @@ class StereoPassthroughRenderer(
     @Volatile
     var lowLightBoost: Boolean = false
 
+    @Volatile
+    var dimLevel: Float = 0f
+
     private var texId = -1
     private var program = 0
     private var aPos = 0
     private var aUv = 0
     private var uScale = -1
     private var uBoost = -1
+    private var uDim = -1
     private var viewportW = 1
     private var viewportH = 1
     private var lastPoseMs = 0L
@@ -93,12 +97,14 @@ class StereoPassthroughRenderer(
             precision mediump float;
             uniform samplerExternalOES uTex;
             uniform float uBoost;
+            uniform float uDim;
             varying vec2 vUv;
             void main() {
                 vec3 col = texture2D(uTex, vUv).rgb;
                 if (uBoost > 0.5) {
                     col = clamp(pow(max(col, vec3(0.0)), vec3(0.82)) * 1.38, 0.0, 1.0);
                 }
+                col *= (1.0 - clamp(uDim, 0.0, 0.85));
                 gl_FragColor = vec4(col, 1.0);
             }
             """.trimIndent()
@@ -111,6 +117,7 @@ class StereoPassthroughRenderer(
         aUv = GLES20.glGetAttribLocation(program, "aUv")
         uScale = GLES20.glGetUniformLocation(program, "uScale")
         uBoost = GLES20.glGetUniformLocation(program, "uBoost")
+        uDim = GLES20.glGetUniformLocation(program, "uDim")
         configuredSession = null
         viewportDirty = true
         uvReady = false
@@ -167,6 +174,9 @@ class StereoPassthroughRenderer(
                 }
                 if (uBoost >= 0) {
                     GLES20.glUniform1f(uBoost, if (lowLightBoost) 1.0f else 0.0f)
+                }
+                if (uDim >= 0) {
+                    GLES20.glUniform1f(uDim, dimLevel)
                 }
 
                 quadCoords.position(0)

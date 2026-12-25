@@ -151,9 +151,10 @@ export function createDesktop(ctx) {
   });
 
   // --- control bar ---
-  const bar = makeWindow(ctx, { w: 1.16, h: 0.13, dragTarget: group, onClose: () => api.close() });
+  const bar = makeWindow(ctx, { w: 1.38, h: 0.13, dragTarget: group, onClose: () => api.close() });
   group.add(bar.group);
-  registerCurvedPanel(group, { meshes: [screen, placeholder], childGroups: [], radiusScale: 1.3 });
+  let curvedOn = true;
+  const curveEntry = registerCurvedPanel(group, { meshes: [screen, placeholder], childGroups: [], radiusScale: 0.95 });
   const key = (k) => () => input({ type: 'key', key: k });
   const btns = [
     { i: 'back', a: key('back') }, { i: 'reload', a: key('f5') },
@@ -162,17 +163,67 @@ export function createDesktop(ctx) {
     { i: 'keyboard', a: () => ctx.launch('keyboard') },
   ];
   btns.forEach((b, i) => {
-    const btn = iconButton(ctx, { size: 0.060, icon: b.i, onSelect: b.a });
-    btn.position.set(-0.52 + i * 0.068, 0, 0);
+    const btn = iconButton(ctx, { size: 0.056, icon: b.i, onSelect: b.a });
+    btn.position.set(-0.63 + i * 0.064, 0, 0);
     bar.content.add(btn);
   });
+  let dictating = false;
+  const dictBtn = pillButton(ctx, {
+    w: 0.118, h: 0.054, label: () => (dictating ? '⏹ Stop' : '🎙️ Dictate'),
+    active: () => dictating, accent: '#30d158',
+    onSelect: () => {
+      if (dictating) {
+        dictating = false;
+        if (ctx.stopDictation) ctx.stopDictation();
+        dictBtn.userData.redraw();
+        return;
+      }
+      if (!ctx.startDictation) { ctx.toast('Voice dictation unavailable', 2000); return; }
+      dictating = true;
+      dictBtn.userData.redraw();
+      ctx.toast('🎙️ Speak to type on your PC…', 2000);
+      const ok = ctx.startDictation({
+        onFinal: (txt) => {
+          dictating = false;
+          dictBtn.userData.redraw();
+          if (txt) {
+            input({ type: 'type', text: txt });
+            ctx.toast(`Typed: "${txt}"`, 1800);
+          }
+        },
+        onError: (msg) => {
+          dictating = false;
+          dictBtn.userData.redraw();
+          ctx.toast(`🎙️ ${msg}`, 2400);
+        },
+      });
+      if (!ok) { dictating = false; dictBtn.userData.redraw(); }
+    },
+  });
+  dictBtn.position.set(-0.085, 0, 0);
+  bar.content.add(dictBtn);
+
   LINKS.forEach((l, i) => {
-    const b = pillButton(ctx, { w: 0.108, h: 0.054, label: l.name, onSelect: () => api.openUrl(l.url) });
-    b.position.set(0.065 + i * 0.114, 0, 0);
+    const b = pillButton(ctx, { w: 0.095, h: 0.054, label: l.name, onSelect: () => api.openUrl(l.url) });
+    b.position.set(0.03 + i * 0.101, 0, 0);
     bar.content.add(b);
   });
+  const curveBtn = pillButton(ctx, {
+    w: 0.108, h: 0.054, label: () => (curvedOn ? '🌀 Curved' : '▭ Flat'),
+    active: () => curvedOn, accent: '#5fd8ff',
+    onSelect: () => {
+      curvedOn = !curvedOn;
+      curveEntry.radiusScale = curvedOn ? 0.95 : 0;
+      if (group.userData.refreshCurve) group.userData.refreshCurve();
+      curveBtn.userData.redraw();
+      ctx.toast(curvedOn ? '🌀 Curved Ultrawide PC Screen ON' : '▭ Flat PC Screen ON', 1600);
+    },
+  });
+  curveBtn.position.set(0.352, 0, 0);
+  bar.content.add(curveBtn);
+
   const switchBtn = pillButton(ctx, {
-    w: 0.115, h: 0.054, label: '🖥️ Switch',
+    w: 0.105, h: 0.054, label: '🖥️ Switch',
     onSelect: () => {
       if (cast.desktopId) {
         cast.send(cast.desktopId, { type: 'screen-switch' });
@@ -182,13 +233,13 @@ export function createDesktop(ctx) {
       }
     },
   });
-  switchBtn.position.set(0.415, 0, 0);
+  switchBtn.position.set(0.468, 0, 0);
   bar.content.add(switchBtn);
   const sizeBtn = pillButton(ctx, {
-    w: 0.095, h: 0.054, label: () => SIZES[sizeIdx].name,
+    w: 0.092, h: 0.054, label: () => SIZES[sizeIdx].name,
     onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; layout(); place(); sizeBtn.userData.redraw(); },
   });
-  sizeBtn.position.set(0.528, 0, 0);
+  sizeBtn.position.set(0.576, 0, 0);
   bar.content.add(sizeBtn);
 
   // --- WebRTC (receiving side) ---
