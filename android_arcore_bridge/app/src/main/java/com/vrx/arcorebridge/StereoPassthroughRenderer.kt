@@ -45,7 +45,6 @@ class StereoPassthroughRenderer(
     private var aPos = 0
     private var aUv = 0
     private var uScale = -1
-    private var uTexel = -1
     private var uBoost = -1
     private var viewportW = 1
     private var viewportH = 1
@@ -111,7 +110,6 @@ class StereoPassthroughRenderer(
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUv = GLES20.glGetAttribLocation(program, "aUv")
         uScale = GLES20.glGetUniformLocation(program, "uScale")
-        uTexel = GLES20.glGetUniformLocation(program, "uTexel")
         uBoost = GLES20.glGetUniformLocation(program, "uBoost")
         configuredSession = null
         viewportDirty = true
@@ -166,9 +164,6 @@ class StereoPassthroughRenderer(
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
                 if (uScale >= 0) {
                     GLES20.glUniform1f(uScale, cameraScale)
-                }
-                if (uTexel >= 0) {
-                    GLES20.glUniform2f(uTexel, 2.0f / viewportW.toFloat(), 1.0f / viewportH.toFloat())
                 }
                 if (uBoost >= 0) {
                     GLES20.glUniform1f(uBoost, if (lowLightBoost) 1.0f else 0.0f)

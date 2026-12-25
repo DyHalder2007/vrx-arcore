@@ -58,6 +58,8 @@ class Hand {
     this.pinchHoldFrames = 0;
     this.pinchFreezeUntil = 0;
     this.captureQuat = new THREE.Quaternion();
+    this.renderQuat = new THREE.Quaternion();
+    this.hasRenderQuat = false;
     this.fx = new OneEuro();
     this.fy = new OneEuro();
     this.fhx = new OneEuro(1.8, 2.0, 1.8);
@@ -150,7 +152,9 @@ export class Hands {
             this.ctx.toast('💻 Laptop Hand Offload ON (0% phone AI)', 2400);
           } else {
             if (native && typeof native.setHandOffload === 'function') native.setHandOffload('');
+            this.nativeMode = !!native;
             this.delegate = this.nativeMode ? 'ARCore-CPU' : (this.delegate || 'CPU');
+            if (this.enabled && !this.nativeMode && (this.status === 'off' || this.status === 'error')) this.start();
           }
         }
       } catch (_) {}
@@ -367,6 +371,8 @@ export class Hands {
     h.active = false;
     h.pose = 'NONE';
     h.candidate = 'NONE';
+    h.pinchHoldFrames = 0;
+    h.hasRenderQuat = false;
     h.pts = null;
     h.wrist = null;
     h.vx = 0;
@@ -431,11 +437,15 @@ export class Hands {
         h.halfY = damp(h.halfY, h.halfTargetY, 28, dt);
         h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 24, dt);
         this.toLocal(h.cursor.x, h.cursor.y, h.local).normalize();
-        // Head-rotation lag compensation: project using capture-time headset quaternion so head turns never swim
-        h.dir.copy(h.local).applyQuaternion(h.captureQuat);
+        // Smooth 60 FPS slerp toward capture-time headset quaternion (zero swim + zero 22 Hz stepping)
+        if (!h.hasRenderQuat) { h.renderQuat.copy(h.captureQuat); h.hasRenderQuat = true; }
+        else h.renderQuat.slerp(h.captureQuat, Math.min(1, dt * 28));
+        h.dir.copy(h.local).applyQuaternion(h.renderQuat);
       }
-      this.updatePinchBridge(this.bridges[h.slot], h);
-      this.updateSkeleton(this.skeletons[h.slot], h, dt, immersion);
+      // Update exoskeleton first so the thumb-index pinch bridge welds directly to skeleton joints 4 & 8
+      const sk = this.skeletons[h.slot];
+      this.updateSkeleton(sk, h, dt, immersion);
+      this.updatePinchBridge(this.bridges[h.slot], sk, h);
     }
   }
 
@@ -458,23 +468,32 @@ export class Hands {
     return { group, line, tipA, tipB, lineMat };
   }
 
-  updatePinchBridge(br, h) {
+  updatePinchBridge(br, sk, h) {
     const show = h.active && h.target && !this.hideSkeleton && !(this.ctx.gaze && this.ctx.gaze.gazePinchMode);
     br.group.visible = !!show;
     if (!show) return;
-    // Match the exact stereo depth of the UI hand reticle so midpoint & point marker coincide perfectly.
-    const hp = this.ctx.gaze && this.ctx.gaze.handPointers && this.ctx.gaze.handPointers[h.slot];
-    const DEPTH = hp && hp.active ? Math.min(30, Math.max(0.35, hp.dist - 0.01)) : 0.45;
-    const k = DEPTH / 0.45;
-    // Place the exact midpoint on h.local * DEPTH (identical to hp.reticle), and spread endpoints symmetrically.
-    _mid.copy(h.local).multiplyScalar(DEPTH);
-    this.toLocal(h.cursor.x - h.halfX, h.cursor.y - h.halfY, _pa).normalize().multiplyScalar(DEPTH);
-    this.toLocal(h.cursor.x + h.halfX, h.cursor.y + h.halfY, _pb).normalize().multiplyScalar(DEPTH);
-    // Enforce exact symmetry around _mid so the point marker is always dead-center on the line.
-    _d.subVectors(_pb, _pa).multiplyScalar(0.5);
-    _pa.copy(_mid).sub(_d);
-    _pb.copy(_mid).add(_d);
-    const len = _d.length() * 2;
+    let k = 1;
+    if (sk && sk.group.visible && sk.smooth) {
+      // Weld thumb-index pinch line directly to exoskeleton thumb tip (4) and index tip (8)
+      _pa.copy(sk.jp[4]);
+      _pb.copy(sk.jp[8]);
+      _mid.addVectors(_pa, _pb).multiplyScalar(0.5);
+      _d.subVectors(_pb, _pa);
+      k = 1.15;
+    } else {
+      // Passthrough mode (no skeleton): place at UI reticle depth so midpoint aligns with pointer dot
+      const hp = this.ctx.gaze && this.ctx.gaze.handPointers && this.ctx.gaze.handPointers[h.slot];
+      const DEPTH = hp && hp.active ? Math.min(30, Math.max(0.35, hp.dist - 0.01)) : 0.45;
+      k = DEPTH / 0.45;
+      _mid.copy(h.local).multiplyScalar(DEPTH);
+      this.toLocal(h.cursor.x - h.halfX, h.cursor.y - h.halfY, _pa).normalize().multiplyScalar(DEPTH);
+      this.toLocal(h.cursor.x + h.halfX, h.cursor.y + h.halfY, _pb).normalize().multiplyScalar(DEPTH);
+      _d.subVectors(_pb, _pa).multiplyScalar(0.5);
+      _pa.copy(_mid).sub(_d);
+      _pb.copy(_mid).add(_d);
+      _d.multiplyScalar(2);
+    }
+    const len = _d.length();
     br.tipA.position.copy(_pa);
     br.tipB.position.copy(_pb);
     br.tipA.scale.setScalar(k);

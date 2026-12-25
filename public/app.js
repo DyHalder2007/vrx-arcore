@@ -1016,13 +1016,6 @@ function initThree() {
     toast: (m, ms) => toast.show(m, ms),
     tracker: () => tracker,
     fps: () => fpsShown,
-    onPalmMenu: () => {
-      if (!ctx) return;
-      sound.whoosh();
-      ctx.home.toggle();
-      if (ctx.dock && ctx.dock.summon) ctx.dock.summon();
-      ctx.toast('✋ Palm Menu', 1200);
-    },
   }, els.video);
   if (ARCORE_MODE) {
     hands.nativeMode = true;
