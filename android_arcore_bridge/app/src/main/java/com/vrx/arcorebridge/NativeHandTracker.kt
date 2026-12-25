@@ -12,7 +12,10 @@ import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -25,11 +28,10 @@ import javax.net.ssl.X509TrustManager
 import kotlin.math.roundToInt
 
 /**
- * Hand tracker with two zero-GPU-stall modes:
- * 1) Laptop Offload mode (`offloadUrl` set): 0% on-phone AI. Either skips camera readback
- *    completely ("webcam") or sends tiny 224x168 JPEGs (~4 KB) to the laptop MediaPipe server.
- * 2) Standalone On-Phone CPU mode (fallback): runs MediaPipe on CPU at a light 22 Hz / 192px
- *    cadence so it never contends with ARCore + Three.js on the mobile GPU.
+ * Hand tracker with three zero-GPU-stall modes:
+ * 1) Raw UDP Laptop Offload ("udp://host:5006"): 0% phone AI, 50 Hz single-packet JPEG over 5 GHz Wi-Fi.
+ * 2) Keep-Alive HTTP Laptop Offload ("http(s)://.../hands/frame"): 0% phone AI, 50 Hz over USB adb reverse.
+ * 3) Standalone On-Phone CPU mode (fallback): 22 Hz / 192px CPU MediaPipe with 1-Hand or 2-Hand toggle.
  */
 class NativeHandTracker(
     private val context: Context,
@@ -42,10 +44,14 @@ class NativeHandTracker(
     /**
      * null -> standalone on-phone CPU MediaPipe
      * "webcam" -> laptop webcam handles tracking (0% phone camera readback & 0% AI)
-     * "http(s)://.../hands/frame" -> stream tiny 224x168 JPEG to laptop MediaPipe server (0% phone AI)
+     * "udp://192.168.x.x:5006" -> Raw UDP 50 Hz JPEG offload (0% phone AI, ~1 ms transport)
+     * "http(s)://.../hands/frame" -> Persistent Keep-Alive HTTP 50 Hz offload (for USB adb reverse)
      */
     @Volatile
     var offloadUrl: String? = null
+
+    @Volatile
+    private var maxHands: Int = 2
 
     private val executor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
@@ -53,6 +59,12 @@ class NativeHandTracker(
     private var lastSubmitMs = 0L
     private var lastTsMs = 0L
     private var hadHands = false
+
+    // Cached UDP socket + resolved target for zero-allocation 50 Hz raw UDP frame streaming
+    private var udpSocket: DatagramSocket? = null
+    private var udpTargetSpec: String = ""
+    private var udpAddr: InetAddress? = null
+    private var udpPort: Int = 5006
 
     // Reused buffers (zero per-frame heap allocations)
     private var yBytes = ByteArray(0)
@@ -62,7 +74,7 @@ class NativeHandTracker(
     private val bitmapLock = Any()
     private var workBitmap: Bitmap? = null
     private val jsBuilder = StringBuilder(1536)
-    private val jpegOut = ByteArrayOutputStream(8192)
+    private val jpegOut = ByteArrayOutputStream(12288)
 
     private val trustAllSsl by lazy {
         val tm = arrayOf<TrustManager>(object : X509TrustManager {
@@ -73,28 +85,48 @@ class NativeHandTracker(
         SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }.socketFactory
     }
 
+    private fun buildCpuLandmarker(handsCount: Int): HandLandmarker {
+        val base = BaseOptions.builder()
+            .setModelAssetPath("hand_landmarker.task")
+            .setDelegate(Delegate.CPU)
+            .build()
+        val options = HandLandmarker.HandLandmarkerOptions.builder()
+            .setBaseOptions(base)
+            .setRunningMode(RunningMode.VIDEO)
+            .setNumHands(handsCount.coerceIn(1, 2))
+            .setMinHandDetectionConfidence(0.40f)
+            .setMinHandPresenceConfidence(0.40f)
+            .setMinTrackingConfidence(0.35f)
+            .build()
+        return HandLandmarker.createFromOptions(context, options)
+    }
+
     init {
         executor.execute {
             try {
-                // Always use CPU delegate on phone so MediaPipe NEVER stalls ARCore + Three.js on Adreno GPU
-                val base = BaseOptions.builder()
-                    .setModelAssetPath("hand_landmarker.task")
-                    .setDelegate(Delegate.CPU)
-                    .build()
-                val options = HandLandmarker.HandLandmarkerOptions.builder()
-                    .setBaseOptions(base)
-                    .setRunningMode(RunningMode.VIDEO)
-                    .setNumHands(2)
-                    .setMinHandDetectionConfidence(0.40f)
-                    .setMinHandPresenceConfidence(0.40f)
-                    .setMinTrackingConfidence(0.35f)
-                    .build()
-                landmarker = HandLandmarker.createFromOptions(context, options)
-                Log.i("VRXHands", "MediaPipe HandLandmarker initialized (CPU low-overhead)")
+                landmarker = buildCpuLandmarker(maxHands)
+                Log.i("VRXHands", "MediaPipe HandLandmarker initialized (CPU ${maxHands}-hand)")
             } catch (t: Throwable) {
                 landmarker = null
                 Log.e("VRXHands", "Failed to init HandLandmarker", t)
                 onError("Hand tracker init failed: ${t.message}")
+            }
+        }
+    }
+
+    fun setMaxHands(count: Int) {
+        val clamped = count.coerceIn(1, 2)
+        if (clamped == maxHands) return
+        maxHands = clamped
+        executor.execute {
+            try {
+                val old = landmarker
+                landmarker = buildCpuLandmarker(clamped)
+                lastTsMs = 0L
+                try { old?.close() } catch (_: Throwable) {}
+                Log.i("VRXHands", "Switched on-phone CPU landmarker to ${clamped}-hand")
+            } catch (t: Throwable) {
+                Log.w("VRXHands", "setMaxHands error: ${t.message}")
             }
         }
     }
@@ -104,7 +136,7 @@ class NativeHandTracker(
         val offload = offloadUrl
         if (offload == "webcam") return false
         if (!offload.isNullOrBlank()) {
-            return nowMs - lastSubmitMs >= 33L // ~30 Hz tiny JPEG offload (0% phone AI)
+            return nowMs - lastSubmitMs >= 20L // ~50 Hz zero-AI laptop offload!
         }
         if (landmarker == null) return false
         val interval = if (hadHands) 45L else 100L // ~22 Hz active, ~10 Hz idle on phone CPU
@@ -113,8 +145,8 @@ class NativeHandTracker(
 
     /**
      * Performs ONLY fast native ByteBuffer->ByteArray copies on the GL thread (< 0.3 ms)
-     * so ARCore's Image can be closed immediately, then decodes YUV->RGB and either posts
-     * a tiny JPEG to the laptop or runs MediaPipe CPU on the background thread.
+     * so ARCore's Image can be closed immediately, then decodes YUV->RGB and either streams
+     * a tiny JPEG to the laptop (UDP/HTTP) or runs MediaPipe CPU on the background thread.
      */
     fun submitImage(image: Image, displayRotation: Int, nowMs: Long) {
         if (!busy.compareAndSet(false, true)) return
@@ -199,7 +231,16 @@ class NativeHandTracker(
 
                     bmp.setPixels(rgbPixels, 0, dw, 0, 0, dw, dh)
 
-                    // Path A: Laptop Offload (0% phone AI!)
+                    // Path A: Raw UDP 50 Hz Offload (0% phone AI, ~1 ms transport over 5 GHz Wi-Fi)
+                    if (!currentOffload.isNullOrBlank() && currentOffload.startsWith("udp://")) {
+                        jpegOut.reset()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 58, jpegOut)
+                        val payload = jpegOut.toByteArray()
+                        if (payload.size <= 60000) sendUdpOffloadFrame(currentOffload, payload)
+                        return@execute
+                    }
+
+                    // Path B: Persistent Keep-Alive HTTP 50 Hz Offload (0% phone AI, for USB adb reverse)
                     if (!currentOffload.isNullOrBlank() && currentOffload != "webcam") {
                         jpegOut.reset()
                         bmp.compress(Bitmap.CompressFormat.JPEG, 65, jpegOut)
@@ -208,7 +249,7 @@ class NativeHandTracker(
                         return@execute
                     }
 
-                    // Path B: Standalone On-Phone CPU MediaPipe
+                    // Path C: Standalone On-Phone CPU MediaPipe
                     val lm = landmarker ?: return@execute
                     val ts = maxOf(System.currentTimeMillis(), lastTsMs + 1L)
                     lastTsMs = ts
@@ -259,6 +300,24 @@ class NativeHandTracker(
         }
     }
 
+    private fun sendUdpOffloadFrame(spec: String, jpeg: ByteArray) {
+        try {
+            if (spec != udpTargetSpec || udpAddr == null) {
+                val hostPort = spec.removePrefix("udp://")
+                val colon = hostPort.lastIndexOf(':')
+                val host = if (colon > 0) hostPort.substring(0, colon) else hostPort
+                udpPort = if (colon > 0) hostPort.substring(colon + 1).toIntOrNull() ?: 5006 else 5006
+                udpAddr = InetAddress.getByName(host)
+                udpTargetSpec = spec
+            }
+            val sock = udpSocket ?: DatagramSocket().also { udpSocket = it }
+            val addr = udpAddr ?: return
+            sock.send(DatagramPacket(jpeg, jpeg.size, addr, udpPort))
+        } catch (_: Throwable) {
+            // Silently drop single UDP frame if network briefly hiccups
+        }
+    }
+
     private fun postOffloadFrame(urlStr: String, jpeg: ByteArray) {
         try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -276,7 +335,6 @@ class NativeHandTracker(
             }
             conn.outputStream.use { it.write(jpeg) }
             val code = conn.responseCode
-            // Drain and close stream WITHOUT calling disconnect() so Android reuses the TCP/TLS socket!
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             stream?.use { it.readBytes() }
         } catch (_: Throwable) {
@@ -321,6 +379,8 @@ class NativeHandTracker(
         executor.execute {
             try { landmarker?.close() } catch (_: Throwable) {}
             landmarker = null
+            try { udpSocket?.close() } catch (_: Throwable) {}
+            udpSocket = null
             synchronized(bitmapLock) {
                 workBitmap?.recycle()
                 workBitmap = null

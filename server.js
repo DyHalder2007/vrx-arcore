@@ -409,14 +409,27 @@ function checkHandOffloadHealth(cb) {
 
 function handleHands(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/hands/state') {
-    if (Date.now() - handWebcamLastAt < 1200) {
-      return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-        .end(JSON.stringify({ mode: 'webcam', clients: handClients.size }));
-    }
     return checkHandOffloadHealth((alive) => {
+      const webcam = !alive && (Date.now() - handWebcamLastAt < 1200);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-        .end(JSON.stringify({ mode: alive ? 'offload' : 'off', clients: handClients.size }));
+        .end(JSON.stringify({ mode: alive ? 'offload' : webcam ? 'webcam' : 'off', udpPort: HANDS_HTTP_PORT, clients: handClients.size }));
     });
+  }
+  if (req.method === 'POST' && url.pathname === '/hands/config') {
+    readBody(req, 4096).then((cfg) => {
+      const payload = Buffer.from(JSON.stringify({ maxHands: cfg.maxHands === 1 ? 1 : 2 }));
+      const fwd = http.request({
+        host: '127.0.0.1', port: HANDS_HTTP_PORT, path: '/config', method: 'POST', timeout: 500, agent: handAgent,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length, Connection: 'keep-alive' },
+      }, (pyRes) => {
+        pyRes.resume();
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(payload);
+      });
+      fwd.on('error', () => res.writeHead(200, { 'Content-Type': 'application/json' }).end(payload));
+      fwd.on('timeout', () => { fwd.destroy(); res.writeHead(200, { 'Content-Type': 'application/json' }).end(payload); });
+      fwd.end(payload);
+    }).catch(() => res.writeHead(400).end());
+    return;
   }
   if (req.method === 'GET' && url.pathname === '/hands/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });

@@ -81,15 +81,16 @@ export function createDisplayApp(ctx) {
     return b;
   });
 
-  // Interaction & hardware switches (row 1: 4 pills, row 2: 3 pills)
+  // Interaction & hardware switches (2 symmetrical rows of 4 pills)
   const toggles = [
     { label: '🎯 Calibrate', w: 0.195, x: -0.312, y: -0.115, active: () => false, act: () => { api.close(); ctx.launch('calibrate'); } },
     { label: '🧲 Snap Grid', w: 0.195, x: -0.104, y: -0.115, active: () => ctx.snapGridOn(), act: () => ctx.setSnapGrid(!ctx.snapGridOn()) },
     { label: '✋ Hands', w: 0.195, x: 0.104, y: -0.115, active: () => ctx.handsOn(), act: () => ctx.setHands(!ctx.handsOn()) },
     { label: '👁 Gaze-Pinch', w: 0.195, x: 0.312, y: -0.115, active: () => !!(ctx.gazePinchOn && ctx.gazePinchOn()), act: () => ctx.setGazePinch && ctx.setGazePinch(!ctx.gazePinchOn()) },
-    { label: '🎯 6DoF 5005', w: 0.25, x: -0.27, y: -0.171, active: () => !!s.tracker, act: () => ctx.setTracker(!s.tracker) },
-    { label: '🎧 PC Audio', w: 0.25, x: 0.0, y: -0.171, active: () => !!s.pcAudio, act: () => ctx.setPcAudio(!s.pcAudio) },
-    { label: '“Jarvis”', w: 0.25, x: 0.27, y: -0.171, active: () => !!s.jarvisWake, act: () => { ctx.jarvis.setWake(!s.jarvisWake); ctx.toast(s.jarvisWake ? 'Say "Jarvis" any time' : 'Wake word off · tap JARVIS to talk', 2200); } },
+    { label: () => (ctx.maxHands && ctx.maxHands() === 1 ? '⚡ 1-Hand' : '🙌 2-Hand'), w: 0.195, x: -0.312, y: -0.171, active: () => !!(ctx.maxHands && ctx.maxHands() === 1), act: () => ctx.setMaxHands && ctx.setMaxHands(ctx.maxHands() === 1 ? 2 : 1) },
+    { label: '🎯 6DoF 5005', w: 0.195, x: -0.104, y: -0.171, active: () => !!s.tracker, act: () => ctx.setTracker(!s.tracker) },
+    { label: '🎧 PC Audio', w: 0.195, x: 0.104, y: -0.171, active: () => !!s.pcAudio, act: () => ctx.setPcAudio(!s.pcAudio) },
+    { label: '“Jarvis”', w: 0.195, x: 0.312, y: -0.171, active: () => !!s.jarvisWake, act: () => { ctx.jarvis.setWake(!s.jarvisWake); ctx.toast(s.jarvisWake ? 'Say "Jarvis" any time' : 'Wake word off · tap JARVIS to talk', 2200); } },
   ].map((tg, i, all) => {
     const b = pillButton(ctx, {
       w: tg.w, h: 0.048, label: tg.label, active: tg.active,

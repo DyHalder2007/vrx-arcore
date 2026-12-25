@@ -117,7 +117,7 @@ let threeReady = false;
 // fovAdj: fine-tunes how well virtual things stay locked to the room (%).
 // follow: windows come with you when you turn your head (off = they stay where you put them).
 // hands: point and pinch with your hand instead of your head.
-const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: false, tracker: true, pcAudio: true, jarvisWake: true, lowLightBoost: false, autoRestore: false };
+const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: true, maxHands: 2, tracker: true, pcAudio: true, jarvisWake: true, lowLightBoost: false, autoRestore: false };
 const SETTINGS_KEY = 'neoview.settings.v2';
 const settings = loadSettings();
 const CAM_FOV = { ultra: 104, main: 66 }; // horizontal FOV of each iPhone camera (4:3)
@@ -429,6 +429,7 @@ function enterVR() {
     if (typeof window.VRXNative.setHandsEnabled === 'function') { try { window.VRXNative.setHandsEnabled(settings.hands); } catch (_) {} }
     if (typeof window.VRXNative.setLowLightBoost === 'function') { try { window.VRXNative.setLowLightBoost(!!settings.lowLightBoost); } catch (_) {} }
   }
+  if (hands && typeof hands.setMaxHands === 'function') hands.setMaxHands(settings.maxHands === 1 ? 1 : 2);
   tracker.setEnabled(settings.tracker);
   ctx.jarvis.wakeUp();
   bootAt = performance.now() + 900;
@@ -1151,6 +1152,14 @@ function initThree() {
       saveSettings();
       if (gaze) gaze.gazePinchMode = !!on;
       ctx.toast(on ? '👁 Vision-Pro Mode: Look to aim, pinch anywhere' : '✋ Direct Hand Ray Mode', 2200);
+    },
+    maxHands: () => (settings.maxHands === 1 ? 1 : 2),
+    setMaxHands: (n) => {
+      const count = n === 1 ? 1 : 2;
+      settings.maxHands = count;
+      saveSettings();
+      if (hands && typeof hands.setMaxHands === 'function') hands.setMaxHands(count);
+      ctx.toast(count === 1 ? '⚡ 1-Hand Fast Mode ON (2× faster tracking)' : '🙌 2-Hand Mode ON (supports 2-hand resize)', 2000);
     },
     focusDimOn: () => focusDimOn,
     lowLightOn: () => !!settings.lowLightBoost,

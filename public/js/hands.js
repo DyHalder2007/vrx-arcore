@@ -147,9 +147,13 @@ export class Hands {
           } else if (mode === 'offload') {
             this.nativeMode = true;
             this.status = 'ready';
-            this.delegate = 'Laptop-AI';
-            if (native && typeof native.setHandOffload === 'function') native.setHandOffload(`${location.origin}/hands/frame`);
-            this.ctx.toast('💻 Laptop Hand Offload ON (0% phone AI)', 2400);
+            const isLocalUsb = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+            const target = isLocalUsb
+              ? `${location.origin}/hands/frame`
+              : `udp://${location.hostname}:${st.udpPort || 5006}`;
+            this.delegate = isLocalUsb ? 'Laptop-USB-50Hz' : 'Laptop-UDP-50Hz';
+            if (native && typeof native.setHandOffload === 'function') native.setHandOffload(target);
+            this.ctx.toast(isLocalUsb ? '💻 Laptop 50Hz USB Hand Offload ON' : '💻 Laptop 50Hz Raw UDP Hand Offload ON', 2400);
           } else {
             if (native && typeof native.setHandOffload === 'function') native.setHandOffload('');
             this.nativeMode = !!native;
@@ -161,6 +165,19 @@ export class Hands {
     };
     poll();
     this.laptopPoll = setInterval(poll, 4000);
+  }
+
+  setMaxHands(n) {
+    const count = n === 1 ? 1 : 2;
+    const native = window.VRXNative;
+    if (native && typeof native.setMaxHands === 'function') {
+      try { native.setMaxHands(count); } catch (_) {}
+    }
+    fetch('/hands/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxHands: count }),
+    }).catch(() => {});
   }
 
   setEnabled(on) {

@@ -160,6 +160,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setMaxHands(count: Int) {
+            handTracker.setMaxHands(count)
+        }
+
+        @JavascriptInterface
         fun setCameraLayout(scale: Float, eyeWidthFraction: Float) {
             renderer.cameraScale = scale.coerceIn(0.3f, 1.5f)
             renderer.eyeWFrac = eyeWidthFraction.coerceIn(0.2f, 0.5f)

@@ -17,7 +17,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$rules = @(" ^
   "  @{ Name = 'VR-X HTTPS (8443)'; Proto = 'TCP'; Port = 8443 }," ^
   "  @{ Name = 'VR-X HTTP (8080)'; Proto = 'TCP'; Port = 8080 }," ^
-  "  @{ Name = 'VR-X ESP32 UDP (5005)'; Proto = 'UDP'; Port = 5005 }" ^
+  "  @{ Name = 'VR-X ESP32 UDP (5005)'; Proto = 'UDP'; Port = 5005 }," ^
+  "  @{ Name = 'VR-X Hand Offload UDP (5006)'; Proto = 'UDP'; Port = 5006 }" ^
   ");" ^
   "foreach ($r in $rules) {" ^
   "  Get-NetFirewallRule -DisplayName $r.Name -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue;" ^
