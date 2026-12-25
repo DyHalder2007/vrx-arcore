@@ -461,7 +461,6 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         telemetryHandler.removeCallbacks(telemetryRunnable)
         VRXNotificationService.onNotification = null
-        renderer.clearAllPins()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         handTracker.close()
