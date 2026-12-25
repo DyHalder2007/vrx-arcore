@@ -526,14 +526,27 @@ async function askGemini(prompt, { system = JARVIS_SYSTEM, imageBase64 = null, w
     generationConfig: { maxOutputTokens: maxTokens, temperature: 0.4 },
     ...(web ? { tools: [{ google_search: {} }] } : {}),
   };
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(JARVIS_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-  const res = await fetch(endpoint, {
+  const primaryUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(JARVIS_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+  const vertexUrl = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(JARVIS_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+  const bodyStr = JSON.stringify(payload);
+  let res = await fetch(primaryUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: bodyStr,
     signal: AbortSignal.timeout(60000),
   });
-  const data = await res.json().catch(() => ({}));
+  let data = await res.json().catch(() => ({}));
+  // If an AQ.* key is bound to Vertex AI Express instead of AI Studio, automatically retry on aiplatform.
+  if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 400) && GEMINI_API_KEY.startsWith('AQ.')) {
+    const res2 = await fetch(vertexUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyStr,
+      signal: AbortSignal.timeout(60000),
+    });
+    const data2 = await res2.json().catch(() => ({}));
+    if (res2.ok) { res = res2; data = data2; }
+  }
   if (!res.ok) {
     const err = new Error((data.error && data.error.message) || `Gemini HTTP ${res.status}`);
     err.status = res.status;

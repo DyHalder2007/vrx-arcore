@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="VR-X ARCore Logo">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#0f2347"/>
+      <stop offset="58%" stop-color="#081226"/>
+      <stop offset="100%" stop-color="#04070f"/>
+    </radialGradient>
+    <linearGradient id="cyanRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67f5ff"/>
+      <stop offset="50%" stop-color="#2ee6ff"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="visorGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2ee6ff" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="visorInner" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0e2a4a"/>
+      <stop offset="100%" stop-color="#061022"/>
+    </linearGradient>
+    <linearGradient id="goldArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <filter id="glowCyan" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glowSoft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="3.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Squircle background -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGrad)" stroke="#1e3a5f" stroke-width="3"/>
+
+  <!-- Subtle concentric spatial grid -->
+  <circle cx="256" cy="256" r="204" fill="none" stroke="#2ee6ff" stroke-opacity="0.12" stroke-width="1.5"/>
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#38bdf8" stroke-opacity="0.15" stroke-width="1.5" stroke-dasharray="6 10"/>
+  <circle cx="256" cy="256" r="132" fill="none" stroke="#2ee6ff" stroke-opacity="0.10" stroke-width="1"/>
+
+  <!-- Outer segmented holographic cyan arcs -->
+  <g fill="none" stroke="url(#cyanRing)" stroke-linecap="round" filter="url(#glowCyan)">
+    <path d="M 118 118 A 195 195 0 0 1 394 118" stroke-width="9"/>
+    <path d="M 412 140 A 195 195 0 0 1 412 372" stroke-width="6" stroke-opacity="0.78"/>
+    <path d="M 380 404 A 195 195 0 0 1 132 404" stroke-width="8"/>
+    <path d="M 96 364 A 195 195 0 0 1 96 148" stroke-width="5" stroke-opacity="0.65"/>
+  </g>
+
+  <!-- Inner JARVIS-style amber/gold telemetry arc -->
+  <g fill="none" stroke="url(#goldArc)" stroke-linecap="round" filter="url(#glowSoft)">
+    <path d="M 134 334 A 145 145 0 0 1 134 178" stroke-width="5"/>
+    <circle cx="154" cy="148" r="4.5" fill="#fde047" stroke="none"/>
+    <circle cx="174" cy="133" r="3.5" fill="#f59e0b" stroke="none"/>
+    <circle cx="358" cy="148" r="4.5" fill="#67f5ff" stroke="none"/>
+  </g>
+
+  <!-- Sleek spatial VR visor frame -->
+  <g filter="url(#glowCyan)">
+    <path d="M 124 214
+             C 124 184, 152 170, 256 170
+             C 360 170, 388 184, 388 214
+             L 382 276
+             C 379 306, 354 322, 314 322
+             C 286 322, 274 300, 256 300
+             C 238 300, 226 322, 198 322
+             C 158 322, 133 306, 130 276 Z"
+          fill="url(#visorInner)" stroke="url(#visorGlass)" stroke-width="7" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Subtle glass highlight sweep -->
+  <path d="M 148 196 C 185 182, 327 182, 364 196" fill="none" stroke="#a5f3fc" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Bold VR-X wordmark inside visor -->
+  <g fill="#f0f9ff" filter="url(#glowSoft)" font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-weight="800" text-anchor="middle">
+    <text x="256" y="266" font-size="74" letter-spacing="5">VR-X</text>
+  </g>
+
+  <!-- Crisp ARCORE spatial subtitle -->
+  <text x="256" y="366" fill="#67f5ff" font-family="'Segoe UI', system-ui, -apple-system, sans-serif" font-size="25" font-weight="700" letter-spacing="9" text-anchor="middle" opacity="0.92">ARCORE</text>
+</svg>

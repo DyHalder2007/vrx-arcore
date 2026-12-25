@@ -1,6 +1,6 @@
 {
-  "name": "NeoView VR",
-  "short_name": "NeoView",
+  "name": "VR-X ARCore",
+  "short_name": "VR-X",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",

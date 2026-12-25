@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer holographic cyan arcs inside 66dp adaptive safe zone -->
+    <path
+        android:pathData="M31.4,31.4 A32,32 0 0,1 76.6,31.4"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FF2EE6FF"
+        android:strokeLineCap="round" />
+
+    <path
+        android:pathData="M79.8,35.6 A32,32 0 0,1 79.8,72.4"
+        android:strokeWidth="1.6"
+        android:strokeColor="#CC38BDF8"
+        android:strokeLineCap="round" />
+
+    <path
+        android:pathData="M74.4,78.6 A32,32 0 0,1 33.6,78.6"
+        android:strokeWidth="2.2"
+        android:strokeColor="#FF3B82F6"
+        android:strokeLineCap="round" />
+
+    <path
+        android:pathData="M28.2,71.0 A32,32 0 0,1 28.2,37.0"
+        android:strokeWidth="1.4"
+        android:strokeColor="#AA2EE6FF"
+        android:strokeLineCap="round" />
+
+    <!-- Amber JARVIS telemetry arc -->
+    <path
+        android:pathData="M33.2,66.4 A24.2,24.2 0 0,1 33.2,41.6"
+        android:strokeWidth="1.5"
+        android:strokeColor="#FFF5B841"
+        android:strokeLineCap="round" />
+
+    <!-- Spatial VR visor frame -->
+    <path
+        android:pathData="M31,47 C31,41.5 36.5,39 54,39 C71.5,39 77,41.5 77,47 L76,58 C75.4,63.2 71.2,66 64.2,66 C59.4,66 57.2,62.2 54,62.2 C50.8,62.2 48.6,66 43.8,66 C36.8,66 32.6,63.2 32,58 Z"
+        android:fillColor="#FF0A1D38"
+        android:strokeWidth="2.2"
+        android:strokeColor="#FF2EE6FF"
+        android:strokeLineJoin="round" />
+
+    <!-- Glass top highlight -->
+    <path
+        android:pathData="M36,43.8 C42.5,41.5 65.5,41.5 72,43.8"
+        android:strokeWidth="0.9"
+        android:strokeColor="#77A5F3FC"
+        android:strokeLineCap="round" />
+
+    <!-- Geometric V -->
+    <path
+        android:pathData="M39.5,47.5 L44.2,57.8 L48.9,47.5"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFF0F9FF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Center dash -->
+    <path
+        android:pathData="M51.8,52.8 L56.2,52.8"
+        android:strokeWidth="2.1"
+        android:strokeColor="#FF2EE6FF"
+        android:strokeLineCap="round" />
+
+    <!-- Geometric X -->
+    <path
+        android:pathData="M59.2,47.5 L68.2,57.8 M68.2,47.5 L59.2,57.8"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFF0F9FF"
+        android:strokeLineCap="round" />
+
+    <!-- Bottom telemetry accent dots -->
+    <path
+        android:pathData="M48,71.8 L60,71.8"
+        android:strokeWidth="1.6"
+        android:strokeColor="#CC67F5FF"
+        android:strokeLineCap="round" />
+</vector>
