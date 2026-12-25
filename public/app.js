@@ -24,6 +24,8 @@ import { createJarvisPanel } from './js/apps/jarvis-panel.js';
 import { createControlCenter } from './js/apps/control-center.js';
 import { createNotesApp } from './js/apps/notes.js';
 import { createPhotosApp } from './js/apps/photos.js';
+import { createVisionHud } from './js/apps/vision-hud.js';
+import { createTranslatorApp } from './js/apps/translator.js';
 import { saveLayout, loadLayout, saveLastWorkspace, restoreLastWorkspace } from './js/layouts.js';
 import { Cast } from './js/cast.js';
 import { Jarvis, primeVoice } from './js/jarvis.js';
@@ -827,6 +829,8 @@ const APP_FACTORIES = {
   control: createControlCenter,
   notes: createNotesApp,
   photos: createPhotosApp,
+  vision: createVisionHud,
+  translate: createTranslatorApp,
 };
 
 // Immersion: 0 = your room (passthrough) … 1 = fully inside the environment.
@@ -1132,7 +1136,7 @@ function initThree() {
         }
       } catch (_) {}
     },
-    startDictation: ({ onPartial, onFinal, onError } = {}) => {
+    startDictation: ({ lang = '', onPartial, onFinal, onError } = {}) => {
       ctx.stopDictation();
       if (ctx.jarvis) {
         try { clearTimeout(ctx.jarvis.wakeTimer); ctx.jarvis.stopListening(); } catch (_) {}
@@ -1141,10 +1145,11 @@ function initThree() {
         ctx._dictation = null;
         if (ctx.jarvis && typeof ctx.jarvis.resumeWake === 'function') ctx.jarvis.resumeWake(600);
       };
-      if (window.VRXNative && typeof window.VRXNative.startDictation === 'function') {
+      if (window.VRXNative && (typeof window.VRXNative.startDictationLang === 'function' || typeof window.VRXNative.startDictation === 'function')) {
         ctx._dictation = { native: true, onPartial, onFinal, onError, finish };
         try {
-          window.VRXNative.startDictation();
+          if (lang && typeof window.VRXNative.startDictationLang === 'function') window.VRXNative.startDictationLang(lang);
+          else window.VRXNative.startDictation();
           return true;
         } catch (e) {
           finish();
@@ -1160,7 +1165,7 @@ function initThree() {
       }
       try {
         const rec = new SR();
-        rec.lang = 'en-US';
+        rec.lang = lang || 'en-US';
         rec.interimResults = true;
         rec.maxAlternatives = 1;
         let settled = false;

@@ -1011,6 +1011,108 @@ function handleRec(req, res) {
   });
 }
 
+const translateCache = new Map();
+function readJsonReq(req, maxBytes = 4 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (c) => {
+      total += c.length;
+      if (total > maxBytes) { req.destroy(); reject(new Error('Body too large')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+      catch (e) { reject(e); }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function handleApi(req, res, url) {
+  if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+  const sendJson = (code, obj) => {
+    res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(obj));
+  };
+
+  if (url.pathname === '/api/translate') {
+    const t0 = Date.now();
+    try {
+      const body = await readJsonReq(req, 64 * 1024);
+      const text = String(body.text || '').trim().slice(0, 600);
+      const sl = String(body.from || 'auto').trim().slice(0, 10) || 'auto';
+      const tl = String(body.to || 'en').trim().slice(0, 10) || 'en';
+      if (!text) { sendJson(200, { text: '', ms: 0, cached: false }); return; }
+      const cacheKey = `${sl}|${tl}|${text}`;
+      if (translateCache.has(cacheKey)) {
+        sendJson(200, { text: translateCache.get(cacheKey), ms: Date.now() - t0, cached: true });
+        return;
+      }
+      let translated = '';
+      // Fast path (~80-150 ms): lightweight Google Translate JSON endpoint
+      try {
+        const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+        const r = await fetch(gUrl, { signal: AbortSignal.timeout(3500) });
+        if (r.ok) {
+          const data = await r.json();
+          if (Array.isArray(data) && Array.isArray(data[0])) {
+            translated = data[0].map((seg) => (Array.isArray(seg) ? seg[0] : '')).join('').trim();
+          }
+        }
+      } catch (_) {}
+      // Fallback to Gemini if Google Translate endpoint failed and GEMINI_API_KEY is available
+      if (!translated && GEMINI_API_KEY) {
+        translated = await askGemini(
+          `Translate to ${tl} (${sl === 'auto' ? 'auto-detect source' : `from ${sl}`}). Return ONLY the translation, nothing else:\n${text}`,
+          { system: 'You are an instant low-latency speech translator. Output only the clean translated text with no explanation.', maxTokens: 256 }
+        );
+      }
+      if (!translated) { sendJson(502, { error: 'Translation unavailable (check internet)' }); return; }
+      if (translateCache.size >= 250) translateCache.delete(translateCache.keys().next().value);
+      translateCache.set(cacheKey, translated);
+      sendJson(200, { text: translated, ms: Date.now() - t0, cached: false });
+    } catch (err) {
+      sendJson(500, { error: err.message || 'Translate failed' });
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/vision') {
+    const t0 = Date.now();
+    try {
+      const body = await readJsonReq(req, 6 * 1024 * 1024);
+      const rawImg = String(body.image || '');
+      const comma = rawImg.indexOf(',');
+      const b64 = (comma >= 0 ? rawImg.slice(comma + 1) : rawImg).trim();
+      if (!b64) { sendJson(400, { error: 'No camera frame captured' }); return; }
+      const mode = String(body.mode || 'identify');
+      const custom = String(body.prompt || '').trim();
+      const prompts = {
+        identify: 'Identify what is in front of the user. Give a crisp, practical HUD summary in 3-4 short bullet points (no markdown stars, plain text).',
+        solve: 'Read any math, physics, circuit, or homework problem in this image and solve it concisely step-by-step in plain text (under 90 words).',
+        translate: 'Read all visible text in this image and translate it clearly into English in plain text.',
+        code: 'Read any code or error message visible on the screen and explain the exact bug and fix concisely in plain text (under 90 words).',
+      };
+      const q = custom || prompts[mode] || prompts.identify;
+      const answer = await askGemini(q, {
+        system: 'You are VR-X Vision HUD, an AR spatial vision assistant. Keep answers ultra-clear, accurate, plain text (no markdown formatting), under 100 words so they read cleanly on a floating HUD card.',
+        imageBase64: b64,
+        maxTokens: 380,
+      });
+      sendJson(200, { answer, ms: Date.now() - t0 });
+    } catch (err) {
+      const msg = err.code === 'NO_GEMINI_KEY'
+        ? 'Add GEMINI_API_KEY to .env in D:\\Dy\\gemini\\VR-X and restart server.js'
+        : (err.message || 'Vision scan failed');
+      sendJson(err.code === 'NO_GEMINI_KEY' ? 400 : 500, { error: msg });
+    }
+    return;
+  }
+
+  res.writeHead(404).end();
+}
+
 function handle(req, res) {
   let url;
   try { url = new URL(req.url, 'https://x'); } catch (_) { res.writeHead(400).end(); return; }
@@ -1019,6 +1121,7 @@ function handle(req, res) {
   else if (url.pathname.startsWith('/hands/')) handleHands(req, res, url);
   else if (url.pathname.startsWith('/pc/')) handlePc(req, res, url);
   else if (url.pathname.startsWith('/jarvis')) handleJarvis(req, res, url);
+  else if (url.pathname.startsWith('/api/')) handleApi(req, res, url);
   else if (url.pathname === '/rec/mp4') handleRec(req, res);
   else if (req.method === 'GET' && url.pathname === '/network-info') {
     const list = localIPs();

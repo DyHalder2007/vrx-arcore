@@ -9,6 +9,8 @@ import { drawIcon } from './icons.js';
 // Each app: one flat tint + a white line glyph (icons.js). Nothing else.
 export const APPS = [
   { id: 'control', name: 'Control', tint: '#2a5cff', line: '#b8e2ff' },
+  { id: 'vision', name: 'Look & Ask', tint: '#0a4a6e', line: '#7ef3ff' },
+  { id: 'translate', name: 'Translate', tint: '#1b8a5a', line: '#b8ffdf' },
   { id: 'environments', name: 'Environments', tint: '#2f7cf6' },
   { id: 'cinema', name: 'Cinema', tint: '#f2464f' },
   { id: 'photos', name: 'Photos', tint: '#ff9500' },
@@ -84,10 +86,10 @@ export function createHome(ctx) {
   }
 
   const icons = [];
-  const rows = [APPS.slice(0, 9), APPS.slice(9)];
+  const rows = [APPS.slice(0, 10), APPS.slice(10)];
   rows.forEach((row, r) => {
     row.forEach((app, i) => {
-      const x = (i - (row.length - 1) / 2) * 0.178;
+      const x = (i - (row.length - 1) / 2) * 0.166;
       const y = r === 0 ? 0.1 : -0.17;
       const holder = new THREE.Group();
       const a = x / DIST;

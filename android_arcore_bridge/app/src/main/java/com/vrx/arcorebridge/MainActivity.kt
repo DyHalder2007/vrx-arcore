@@ -218,7 +218,12 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun startDictation() {
-            runOnUiThread { beginNativeDictation() }
+            runOnUiThread { beginNativeDictation("") }
+        }
+
+        @JavascriptInterface
+        fun startDictationLang(lang: String) {
+            runOnUiThread { beginNativeDictation(lang.trim()) }
         }
 
         @JavascriptInterface
@@ -492,7 +497,7 @@ class MainActivity : AppCompatActivity() {
         webView.post { webView.evaluateJavascript(js, null) }
     }
 
-    private fun beginNativeDictation() {
+    private fun beginNativeDictation(lang: String = "") {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 102)
             emitDictation("", true, "Mic permission needed — grant and tap Dictate again")
@@ -539,6 +544,10 @@ class MainActivity : AppCompatActivity() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                if (lang.isNotEmpty()) {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang)
+                }
             }
             sr.startListening(intent)
         } catch (e: Exception) {
