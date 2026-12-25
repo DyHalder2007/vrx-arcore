@@ -806,6 +806,7 @@ const quality = {
 let liveViewers = 0;
 let bgScene, bgCam, bgMesh, videoTex, overlayScene, overlayMat;
 const apps = {};
+const stereoEye = { value: 0 };
 
 const APP_FACTORIES = {
   environments: createEnvironmentsApp,
@@ -1274,6 +1275,7 @@ function initThree() {
       ctx.toast(count === 1 ? '⚡ 1-Hand Fast Mode ON (2× faster tracking)' : '🙌 2-Hand Mode ON (supports 2-hand resize)', 2000);
     },
     focusDimOn: () => focusDimOn,
+    stereoEye,
     travelModeOn: () => !!settings.travelMode,
     setTravelMode: (on) => {
       settings.travelMode = !!on;
@@ -1517,7 +1519,9 @@ function loop(now) {
   renderer.setScissor(0, 0, W, H);
   renderer.setClearColor(0x000000, clearAlpha);
   renderer.clear();
+  stereoEye.value = 0;
   drawEye(W / 2 - eyeW, eyeW, H, stereo.cameraL);
+  stereoEye.value = 1;
   drawEye(W / 2, eyeW, H, stereo.cameraR);
   renderer.setScissorTest(false);
   if (screenshotPending) {

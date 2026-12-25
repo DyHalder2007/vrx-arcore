@@ -4,3 +4,7 @@ node_modules/
 *.log
 # your settings and API key
 .env
+# local 3D movie library, AI converter tools, and Python cache
+movies3d/
+tools/
+__pycache__/

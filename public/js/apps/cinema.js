@@ -11,7 +11,7 @@ const SIZES = [
 ];
 
 const SCREEN_FRAG = /* glsl */`
-uniform float uTime; uniform sampler2D uVideo; uniform float uHasVideo; uniform float uFade; uniform float uAspect;
+uniform float uTime; uniform sampler2D uVideo; uniform float uHasVideo; uniform float uFade; uniform float uAspect; uniform float uEye; uniform float uStereo;
 varying vec2 vUv;
 void main(){
   vec2 uv = vUv;
@@ -22,7 +22,10 @@ void main(){
     float a = uAspect / (16.0 / 9.0);
     if (a > 1.0) q.y = (uv.y - 0.5) * a + 0.5; else q.x = (uv.x - 0.5) / a + 0.5;
     float inside = step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
-    col = texture2D(uVideo, clamp(q, 0.0, 1.0)).rgb * inside;
+    vec2 sq = clamp(q, 0.0, 1.0);
+    if (uStereo > 0.5 && uStereo < 1.5) sq.x = sq.x * 0.5 + uEye * 0.5;
+    else if (uStereo >= 1.5) sq.y = sq.y * 0.5 + (1.0 - uEye) * 0.5;
+    col = texture2D(uVideo, sq).rgb * inside;
   } else {
     // waiting for the film: a dark screen with a soft breathing glow
     vec2 p = (uv - 0.5) * vec2(16.0 / 9.0, 1.0);
@@ -33,17 +36,21 @@ void main(){
   gl_FragColor = vec4(col * uFade, uFade);
 }`;
 
+const STEREO_MODES = ['2D', '3D SBS', '3D OU'];
+
 export function createCinema(ctx) {
   const group = new THREE.Group();
   ctx.world.add(group);
   const presence = new Presence(group);
   let sizeIdx = 0;
+  let stereoMode = 0;
   let lights = true; // lights dimmed?
   let open = false;
   let fade = 0;
 
   const uniforms = {
     uTime: { value: 0 }, uVideo: { value: null }, uHasVideo: { value: 0 }, uFade: { value: 0 }, uAspect: { value: 16 / 9 },
+    uEye: ctx.stereoEye || { value: 0 }, uStereo: { value: 0 },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms, transparent: true,
@@ -55,13 +62,17 @@ export function createCinema(ctx) {
   ctx.gaze.add(screen, { noSnap: true, dwell: false, onSelect: () => togglePlay() });
 
   // ---- the playlist ----
+  let local3d = [];      // laptop movies3d/ library (streamed over Wi-Fi/USB)
   let nature = [];       // [{ id, name, file, author, license, source }]
   let natureLoad = null;
-  const loadNature = () => natureLoad || (natureLoad = fetch('media/nature/playlist.json')
-    .then((r) => (r.ok ? r.json() : []))
-    .then((list) => { nature = Array.isArray(list) ? list : []; })
-    .catch(() => { nature = []; }));
-  const playlist = () => (ctx.video ? [{ id: 'user', name: ctx.videoName || 'Your video', user: true }] : []).concat(nature);
+  const loadNature = () => natureLoad || (natureLoad = Promise.all([
+    fetch('/movies3d/list').then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    fetch('media/nature/playlist.json').then((r) => (r.ok ? r.json() : [])).catch(() => []),
+  ]).then(([loc, nat]) => {
+    local3d = Array.isArray(loc) ? loc : [];
+    nature = Array.isArray(nat) ? nat : [];
+  }));
+  const playlist = () => (ctx.video ? [{ id: 'user', name: ctx.videoName || 'Your video', user: true }] : []).concat(local3d, nature);
   let index = 0;
   let current = null;    // the playlist entry on screen
 
@@ -135,11 +146,16 @@ export function createCinema(ctx) {
       film.src = current.file;
       film.load();
     }
+    if (typeof current.stereo === 'number') {
+      stereoMode = current.stereo;
+      uniforms.uStereo.value = stereoMode;
+    }
     uniforms.uVideo.value = texFor(v);
     uniforms.uHasVideo.value = 1;
     play(v);
     bar.redraw();
     playBtn.userData.redraw();
+    stereoBtn.userData.redraw();
   }
   function step(d) {
     if (!playlist().length) return null;
@@ -150,20 +166,20 @@ export function createCinema(ctx) {
 
   // ---- merged control bar (mounted directly below the video screen inside `group`) ----
   const bar = makeWindow(ctx, {
-    w: 0.88, h: 0.16,
+    w: 1.04, h: 0.16,
     dragTarget: group,
     onClose: () => api.close(),
     draw: (c, W, H, u) => {
       const list = playlist();
-      const title = current ? current.name : natureLoad && !nature.length && !ctx.video ? 'No films found' : 'Loading…';
+      const title = current ? current.name : natureLoad && !nature.length && !local3d.length && !ctx.video ? 'No films found' : 'Loading…';
       c.fillStyle = '#fff';
       c.textBaseline = 'middle';
-      c.font = font(700, fitText(c, title, 700, 2.4 * u, W * 0.48));
+      c.font = font(700, fitText(c, title, 700, 2.4 * u, W * 0.42));
       c.fillText(title, 3.5 * u, H * 0.34);
-      const sub = !current ? 'Nature films' : current.user ? 'Your video'
+      const sub = !current ? '3D & Nature films' : current.user ? 'Your video'
         : `${current.author} · ${current.license}`;
       c.fillStyle = 'rgba(255,255,255,0.55)';
-      c.font = font(500, fitText(c, sub, 500, 1.5 * u, W * 0.48));
+      c.font = font(500, fitText(c, sub, 500, 1.5 * u, W * 0.42));
       c.fillText(sub, 3.5 * u, H * 0.62);
       if (list.length > 1) {
         c.fillStyle = 'rgba(255,255,255,0.35)';
@@ -175,20 +191,31 @@ export function createCinema(ctx) {
   group.add(bar.group);
   registerCurvedPanel(group, { meshes: [screen], childGroups: [], radiusScale: 1.35 });
 
-  const importBtn = iconButton(ctx, { size: 0.058, icon: 'plus', color: '#30d158', onSelect: () => { if (ctx.importMobileVideo) ctx.importMobileVideo(); } });
-  const prevBtn = iconButton(ctx, { size: 0.055, icon: 'back', onSelect: () => step(-1) });
-  const playBtn = iconButton(ctx, { size: 0.065, icon: 'playpause', onSelect: () => togglePlay() });
-  const nextBtn = iconButton(ctx, { size: 0.055, icon: 'back', onSelect: () => step(1) });
+  const importBtn = iconButton(ctx, { size: 0.056, icon: 'plus', color: '#30d158', onSelect: () => { if (ctx.importMobileVideo) ctx.importMobileVideo(); } });
+  const prevBtn = iconButton(ctx, { size: 0.054, icon: 'back', onSelect: () => step(-1) });
+  const playBtn = iconButton(ctx, { size: 0.062, icon: 'playpause', onSelect: () => togglePlay() });
+  const nextBtn = iconButton(ctx, { size: 0.054, icon: 'back', onSelect: () => step(1) });
   nextBtn.rotation.z = Math.PI;
-  const lightBtn = iconButton(ctx, { size: 0.055, icon: 'bulb', onSelect: () => { lights = !lights; ctx.toast(lights ? 'Lights dimmed' : 'Lights up'); } });
-  const sizeBtn = pillButton(ctx, { w: 0.115, h: 0.055, label: () => SIZES[sizeIdx].name, onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; buildScreen(); sizeBtn.userData.redraw(); } });
-  importBtn.position.set(0.015, 0, 0);
-  prevBtn.position.set(0.082, 0, 0);
-  playBtn.position.set(0.148, 0, 0);
-  nextBtn.position.set(0.214, 0, 0);
-  lightBtn.position.set(0.276, 0, 0);
-  sizeBtn.position.set(0.368, 0, 0);
-  bar.content.add(importBtn, prevBtn, playBtn, nextBtn, lightBtn, sizeBtn);
+  const lightBtn = iconButton(ctx, { size: 0.054, icon: 'bulb', onSelect: () => { lights = !lights; ctx.toast(lights ? 'Lights dimmed' : 'Lights up'); } });
+  const stereoBtn = pillButton(ctx, {
+    w: 0.125, h: 0.055, label: () => `🕶️ ${STEREO_MODES[stereoMode]}`,
+    active: () => stereoMode > 0, accent: '#5fd8ff',
+    onSelect: () => {
+      stereoMode = (stereoMode + 1) % STEREO_MODES.length;
+      uniforms.uStereo.value = stereoMode;
+      stereoBtn.userData.redraw();
+      ctx.toast(`🕶️ Cinema Mode: ${STEREO_MODES[stereoMode]}`, 1500);
+    },
+  });
+  const sizeBtn = pillButton(ctx, { w: 0.112, h: 0.055, label: () => SIZES[sizeIdx].name, onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; buildScreen(); sizeBtn.userData.redraw(); } });
+  importBtn.position.set(-0.045, 0, 0);
+  prevBtn.position.set(0.020, 0, 0);
+  playBtn.position.set(0.085, 0, 0);
+  nextBtn.position.set(0.150, 0, 0);
+  lightBtn.position.set(0.212, 0, 0);
+  stereoBtn.position.set(0.312, 0, 0);
+  sizeBtn.position.set(0.440, 0, 0);
+  bar.content.add(importBtn, prevBtn, playBtn, nextBtn, lightBtn, stereoBtn, sizeBtn);
 
   function buildScreen() {
     const s = SIZES[sizeIdx];

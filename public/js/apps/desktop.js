@@ -41,7 +41,9 @@ export function createDesktop(ctx) {
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
   tex.anisotropy = TEX.aniso;
-  // Crisp GPU unsharp-mask shader so streamed laptop text stays sharp on mobile screens.
+  const STEREO_MODES = ['2D', '3D SBS', '3D OU'];
+  let stereoMode = 0;
+  // Crisp GPU unsharp-mask + optional stereoscopic 3D SBS/OU shader.
   const screenMat = new THREE.ShaderMaterial({
     transparent: true,
     toneMapped: false,
@@ -49,19 +51,24 @@ export function createDesktop(ctx) {
       uMap: { value: tex },
       uTexel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
       uOpacity: { value: 0 },
+      uEye: ctx.stereoEye || { value: 0 },
+      uStereo: { value: 0 },
     },
     vertexShader: /* glsl */`
       varying vec2 vUv;
       void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */`
-      uniform sampler2D uMap; uniform vec2 uTexel; uniform float uOpacity;
+      uniform sampler2D uMap; uniform vec2 uTexel; uniform float uOpacity; uniform float uEye; uniform float uStereo;
       varying vec2 vUv;
       void main() {
-        vec3 c = texture2D(uMap, vUv).rgb;
-        vec3 n = texture2D(uMap, vUv + vec2(0.0, uTexel.y)).rgb;
-        vec3 s = texture2D(uMap, vUv - vec2(0.0, uTexel.y)).rgb;
-        vec3 e = texture2D(uMap, vUv + vec2(uTexel.x, 0.0)).rgb;
-        vec3 w = texture2D(uMap, vUv - vec2(uTexel.x, 0.0)).rgb;
+        vec2 uv = vUv;
+        if (uStereo > 0.5 && uStereo < 1.5) uv.x = uv.x * 0.5 + uEye * 0.5;
+        else if (uStereo >= 1.5) uv.y = uv.y * 0.5 + (1.0 - uEye) * 0.5;
+        vec3 c = texture2D(uMap, uv).rgb;
+        vec3 n = texture2D(uMap, uv + vec2(0.0, uTexel.y)).rgb;
+        vec3 s = texture2D(uMap, uv - vec2(0.0, uTexel.y)).rgb;
+        vec3 e = texture2D(uMap, uv + vec2(uTexel.x, 0.0)).rgb;
+        vec3 w = texture2D(uMap, uv - vec2(uTexel.x, 0.0)).rgb;
         vec3 lo = min(c, min(min(n, s), min(e, w)));
         vec3 hi = max(c, max(max(n, s), max(e, w)));
         vec3 sharp = clamp(c + (c - 0.25 * (n + s + e + w)) * 0.22, lo, hi);
@@ -151,7 +158,7 @@ export function createDesktop(ctx) {
   });
 
   // --- control bar ---
-  const bar = makeWindow(ctx, { w: 1.38, h: 0.13, dragTarget: group, onClose: () => api.close() });
+  const bar = makeWindow(ctx, { w: 1.50, h: 0.13, dragTarget: group, onClose: () => api.close() });
   group.add(bar.group);
   let curvedOn = true;
   const curveEntry = registerCurvedPanel(group, { meshes: [screen, placeholder], childGroups: [], radiusScale: 0.95 });
@@ -163,13 +170,13 @@ export function createDesktop(ctx) {
     { i: 'keyboard', a: () => ctx.launch('keyboard') },
   ];
   btns.forEach((b, i) => {
-    const btn = iconButton(ctx, { size: 0.056, icon: b.i, onSelect: b.a });
-    btn.position.set(-0.63 + i * 0.064, 0, 0);
+    const btn = iconButton(ctx, { size: 0.054, icon: b.i, onSelect: b.a });
+    btn.position.set(-0.69 + i * 0.062, 0, 0);
     bar.content.add(btn);
   });
   let dictating = false;
   const dictBtn = pillButton(ctx, {
-    w: 0.118, h: 0.054, label: () => (dictating ? '⏹ Stop' : '🎙️ Dictate'),
+    w: 0.115, h: 0.054, label: () => (dictating ? '⏹ Stop' : '🎙️ Dictate'),
     active: () => dictating, accent: '#30d158',
     onSelect: () => {
       if (dictating) {
@@ -200,16 +207,29 @@ export function createDesktop(ctx) {
       if (!ok) { dictating = false; dictBtn.userData.redraw(); }
     },
   });
-  dictBtn.position.set(-0.085, 0, 0);
+  dictBtn.position.set(-0.155, 0, 0);
   bar.content.add(dictBtn);
 
   LINKS.forEach((l, i) => {
-    const b = pillButton(ctx, { w: 0.095, h: 0.054, label: l.name, onSelect: () => api.openUrl(l.url) });
-    b.position.set(0.03 + i * 0.101, 0, 0);
+    const b = pillButton(ctx, { w: 0.092, h: 0.054, label: l.name, onSelect: () => api.openUrl(l.url) });
+    b.position.set(-0.042 + i * 0.098, 0, 0);
     bar.content.add(b);
   });
+  const stereoBtn = pillButton(ctx, {
+    w: 0.108, h: 0.054, label: () => `🕶️ ${STEREO_MODES[stereoMode]}`,
+    active: () => stereoMode > 0, accent: '#5fd8ff',
+    onSelect: () => {
+      stereoMode = (stereoMode + 1) % STEREO_MODES.length;
+      screenMat.uniforms.uStereo.value = stereoMode;
+      stereoBtn.userData.redraw();
+      ctx.toast(`🕶️ PC Screen: ${STEREO_MODES[stereoMode]}`, 1500);
+    },
+  });
+  stereoBtn.position.set(0.268, 0, 0);
+  bar.content.add(stereoBtn);
+
   const curveBtn = pillButton(ctx, {
-    w: 0.108, h: 0.054, label: () => (curvedOn ? '🌀 Curved' : '▭ Flat'),
+    w: 0.104, h: 0.054, label: () => (curvedOn ? '🌀 Curved' : '▭ Flat'),
     active: () => curvedOn, accent: '#5fd8ff',
     onSelect: () => {
       curvedOn = !curvedOn;
@@ -219,11 +239,11 @@ export function createDesktop(ctx) {
       ctx.toast(curvedOn ? '🌀 Curved Ultrawide PC Screen ON' : '▭ Flat PC Screen ON', 1600);
     },
   });
-  curveBtn.position.set(0.352, 0, 0);
+  curveBtn.position.set(0.382, 0, 0);
   bar.content.add(curveBtn);
 
   const switchBtn = pillButton(ctx, {
-    w: 0.105, h: 0.054, label: '🖥️ Switch',
+    w: 0.102, h: 0.054, label: '🖥️ Switch',
     onSelect: () => {
       if (cast.desktopId) {
         cast.send(cast.desktopId, { type: 'screen-switch' });
@@ -233,13 +253,13 @@ export function createDesktop(ctx) {
       }
     },
   });
-  switchBtn.position.set(0.468, 0, 0);
+  switchBtn.position.set(0.494, 0, 0);
   bar.content.add(switchBtn);
   const sizeBtn = pillButton(ctx, {
     w: 0.092, h: 0.054, label: () => SIZES[sizeIdx].name,
     onSelect: () => { sizeIdx = (sizeIdx + 1) % SIZES.length; layout(); place(); sizeBtn.userData.redraw(); },
   });
-  sizeBtn.position.set(0.576, 0, 0);
+  sizeBtn.position.set(0.600, 0, 0);
   bar.content.add(sizeBtn);
 
   // --- WebRTC (receiving side) ---

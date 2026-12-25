@@ -1113,6 +1113,59 @@ async function handleApi(req, res, url) {
   res.writeHead(404).end();
 }
 
+const MOVIES_DIR = path.join(__dirname, 'movies3d');
+function handleMovies3d(req, res, url) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
+  try { if (!fs.existsSync(MOVIES_DIR)) fs.mkdirSync(MOVIES_DIR, { recursive: true }); } catch (_) {}
+  if (url.pathname === '/movies3d/list') {
+    let files = [];
+    try {
+      files = fs.readdirSync(MOVIES_DIR)
+        .filter((f) => /\.(mp4|webm|mkv|mov)$/i.test(f))
+        .sort()
+        .map((f) => {
+          const lower = f.toLowerCase();
+          const stereo = /(^|[\s._-])(ou|tb|top.?bottom|over.?under)([\s._-]|$)/.test(lower) ? 2
+            : /(^|[\s._-])(3d|sbs|hsbs|side.?by.?side|lr)([\s._-]|$)/.test(lower) ? 1 : 0;
+          return {
+            id: `local3d:${f}`,
+            name: f.replace(/\.[^.]+$/, ''),
+            file: `/movies3d/${encodeURIComponent(f)}`,
+            author: 'Laptop 3D Library',
+            license: stereo === 1 ? '3D SBS' : stereo === 2 ? '3D OU' : '2D/3D',
+            stereo,
+          };
+        });
+    } catch (_) {}
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(files));
+    return;
+  }
+  const rawName = decodeURIComponent(url.pathname.slice('/movies3d/'.length));
+  const safePath = path.normalize(path.join(MOVIES_DIR, rawName));
+  if (!safePath.startsWith(MOVIES_DIR) || !fs.existsSync(safePath)) {
+    res.writeHead(404).end('Movie not found');
+    return;
+  }
+  const st = fs.statSync(safePath);
+  const ext = path.extname(safePath).toLowerCase();
+  const mime = ext === '.webm' ? 'video/webm' : ext === '.mkv' ? 'video/x-matroska' : 'video/mp4';
+  const headers = { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (m && (m[1] || m[2])) {
+    const start = m[1] ? Number(m[1]) : Math.max(0, st.size - Number(m[2]));
+    const end = m[1] && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
+    if (start > end || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }).end(); return; }
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(safePath, { start, end }).on('error', () => res.destroy()).pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': st.size });
+  if (req.method === 'HEAD') { res.end(); return; }
+  fs.createReadStream(safePath).on('error', () => res.destroy()).pipe(res);
+}
+
 function handle(req, res) {
   let url;
   try { url = new URL(req.url, 'https://x'); } catch (_) { res.writeHead(400).end(); return; }
@@ -1122,6 +1175,7 @@ function handle(req, res) {
   else if (url.pathname.startsWith('/pc/')) handlePc(req, res, url);
   else if (url.pathname.startsWith('/jarvis')) handleJarvis(req, res, url);
   else if (url.pathname.startsWith('/api/')) handleApi(req, res, url);
+  else if (url.pathname.startsWith('/movies3d/')) handleMovies3d(req, res, url);
   else if (url.pathname === '/rec/mp4') handleRec(req, res);
   else if (req.method === 'GET' && url.pathname === '/network-info') {
     const list = localIPs();
