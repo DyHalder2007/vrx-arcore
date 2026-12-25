@@ -5,27 +5,33 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.view.Surface
+import com.google.ar.core.Anchor
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
+import com.google.ar.core.Plane
+import com.google.ar.core.Point
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.atan
 
 /**
- * Renders ARCore's camera passthrough side-by-side (left eye + right eye) in OpenGL ES 2.0
- * and pushes the true 6-DOF pose (x, y, z, qx, qy, qz, qw, tracking, fovY) to VR-X at 60 Hz.
+ * Renders ARCore's camera passthrough side-by-side (left eye + right eye) in OpenGL ES 2.0,
+ * supports on-demand ARCore Wall/Desk Anchor hit-testing, and pushes 6-DOF pose at 60 Hz.
  */
 class StereoPassthroughRenderer(
     private val activity: Activity,
     private val getSession: () -> Session?,
     private val handTracker: NativeHandTracker?,
-    private val onPose: (String) -> Unit
+    private val onPose: (String) -> Unit,
+    private val onPinResult: (String) -> Unit = {}
 ) : GLSurfaceView.Renderer {
 
     @Volatile
@@ -36,6 +42,20 @@ class StereoPassthroughRenderer(
 
     @Volatile
     var eyeWFrac: Float = 0.5f
+
+    @Volatile
+    var pinRequested: Boolean = false
+
+    private val activeAnchors = ConcurrentHashMap<Int, Anchor>()
+    private val anchorIdSeq = AtomicInteger(1)
+
+    fun clearPin(id: Int) {
+        activeAnchors.remove(id)?.let { try { it.detach() } catch (_: Throwable) {} }
+    }
+
+    fun clearAllPins() {
+        for (id in activeAnchors.keys.toList()) { clearPin(id) }
+    }
 
     private var texId = -1
     private var program = 0
@@ -210,7 +230,7 @@ class StereoPassthroughRenderer(
                 }
             }
 
-            // Push true 6-DOF ARCore pose to WebView at up to ~60 Hz
+            // Push true 6-DOF ARCore pose to WebView at up to ~60 Hz (zero String.format GC allocations)
             if (now - lastPoseMs >= 16L) {
                 lastPoseMs = now
                 val cam = frame.camera
@@ -220,16 +240,86 @@ class StereoPassthroughRenderer(
                 val tracking = cam.trackingState == TrackingState.TRACKING
                 cam.getProjectionMatrix(projMatrix, 0, 0.05f, 320f)
                 val fovY = Math.toDegrees(2.0 * atan(1.0 / projMatrix[5].coerceAtLeast(0.1f))).toFloat()
-                val js = String.format(
-                    Locale.US,
-                    "window.__arcorePose && window.__arcorePose(%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%b,%.2f);",
-                    t[0], t[1], t[2], q[0], q[1], q[2], q[3], tracking, fovY
-                )
-                onPose(js)
+                poseSb.setLength(0)
+                poseSb.append("window.__arcorePose&&window.__arcorePose(")
+                appendFixed5(poseSb, t[0]); poseSb.append(',')
+                appendFixed5(poseSb, t[1]); poseSb.append(',')
+                appendFixed5(poseSb, t[2]); poseSb.append(',')
+                appendFixed5(poseSb, q[0]); poseSb.append(',')
+                appendFixed5(poseSb, q[1]); poseSb.append(',')
+                appendFixed5(poseSb, q[2]); poseSb.append(',')
+                appendFixed5(poseSb, q[3]); poseSb.append(',')
+                poseSb.append(tracking); poseSb.append(',')
+                appendFixed2(poseSb, fovY); poseSb.append(");")
+                onPose(poseSb.toString())
+            }
+
+            // On-demand ARCore hit-test for Real-World Wall & Desk Pinning (zero cost when idle)
+            if (pinRequested) {
+                pinRequested = false
+                try {
+                    val hits = frame.hitTest(viewportW * 0.25f, viewportH * 0.5f)
+                    val chosen = hits.firstOrNull { h ->
+                        val tr = h.trackable
+                        (tr is Plane && tr.trackingState == TrackingState.TRACKING && tr.isPoseInPolygon(h.hitPose)) ||
+                            (tr is Point && tr.trackingState == TrackingState.TRACKING)
+                    }
+                    if (chosen != null) {
+                        val anchor = chosen.createAnchor()
+                        val id = anchorIdSeq.getAndIncrement()
+                        activeAnchors[id] = anchor
+                        val p = anchor.pose
+                        val at = p.translation
+                        val aq = p.rotationQuaternion
+                        val tr = chosen.trackable
+                        val kind = when {
+                            tr is Plane && tr.type == Plane.Type.VERTICAL -> "wall"
+                            tr is Plane -> "desk"
+                            else -> "point"
+                        }
+                        val sb = StringBuilder(160)
+                        sb.append("window.__arcorePinResult&&window.__arcorePinResult(").append(id).append(',')
+                        appendFixed5(sb, at[0]); sb.append(',')
+                        appendFixed5(sb, at[1]); sb.append(',')
+                        appendFixed5(sb, at[2]); sb.append(',')
+                        appendFixed5(sb, aq[0]); sb.append(',')
+                        appendFixed5(sb, aq[1]); sb.append(',')
+                        appendFixed5(sb, aq[2]); sb.append(',')
+                        appendFixed5(sb, aq[3]); sb.append(",'").append(kind).append("');")
+                        onPinResult(sb.toString())
+                    } else {
+                        onPinResult("window.__arcorePinResult&&window.__arcorePinResult(0,0,0,0,0,0,0,1,'none');")
+                    }
+                } catch (_: Throwable) {
+                    onPinResult("window.__arcorePinResult&&window.__arcorePinResult(0,0,0,0,0,0,0,1,'none');")
+                }
             }
         } catch (_: Throwable) {
             // Skip frame if session is pausing/resuming
         }
+    }
+
+    private val poseSb = StringBuilder(160)
+
+    private fun appendFixed5(sb: StringBuilder, v: Float) {
+        val scaled = Math.round(v * 100000f)
+        val abs = if (scaled < 0) { sb.append('-'); -scaled } else scaled
+        sb.append(abs / 100000).append('.')
+        val frac = abs % 100000
+        if (frac < 10000) sb.append('0')
+        if (frac < 1000) sb.append('0')
+        if (frac < 100) sb.append('0')
+        if (frac < 10) sb.append('0')
+        sb.append(frac)
+    }
+
+    private fun appendFixed2(sb: StringBuilder, v: Float) {
+        val scaled = Math.round(v * 100f)
+        val abs = if (scaled < 0) { sb.append('-'); -scaled } else scaled
+        sb.append(abs / 100).append('.')
+        val frac = abs % 100
+        if (frac < 10) sb.append('0')
+        sb.append(frac)
     }
 
     private fun compileShader(type: Int, src: String): Int {

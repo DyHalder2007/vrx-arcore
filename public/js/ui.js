@@ -653,9 +653,13 @@ export class Gaze {
       p.progress = 1;                 // held by the pinch: open your fingers to drop it
       if (other) {
         const sep = p.dir.angleTo(other.dir);
-        if (!dr.scale0) { dr.scale0 = { sep: Math.max(0.05, sep), s: obj.scale.x }; this.sound.tick(); }
+        if (!dr.scale0) {
+          dr.scale0 = { sep: Math.max(0.05, sep), s: obj.scale.x };
+          this.sound.tick();
+          if (this.onResizeStart) this.onResizeStart(obj);
+        }
         const s = clamp(dr.scale0.s * (sep / dr.scale0.sep), 0.45, 3);
-        obj.scale.setScalar(damp(obj.scale.x, s, 16, dt));
+        obj.scale.setScalar(damp(obj.scale.x, s, 18, dt));
         other.progress = 1;
       } else dr.scale0 = null;
     } else {
@@ -810,6 +814,7 @@ export function pillButton(ctx, { w, h = 0.065, label, onSelect, active = () => 
 // Windows: glass panel + "ornament" below it (grab bar to move, × to close).
 // ---------------------------------------------------------------------------
 const _managedPanels = new Set();
+export function getManagedPanels() { return _managedPanels; }
 
 export function makeOrnament(ctx, owner, { y, onClose, scale = 1 }) {
   if (owner) _managedPanels.add(owner);

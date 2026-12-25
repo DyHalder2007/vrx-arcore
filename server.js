@@ -1,8 +1,6 @@
 // NeoView local HTTPS server.
-// iPhone Safari only allows camera access on HTTPS, so this serves ./public over HTTPS
-// with a self-signed certificate that covers every local IP (made with OpenSSL on first run).
-// Run: node server.js   (or start.bat). JARVIS: put ANTHROPIC_API_KEY in a .env file next to this
-// file, or have the Claude Code CLI logged in on this PC.
+// Serves ./public over HTTPS (self-signed cert) + USB loopback HTTP (8080).
+// Run: node server.js (or start.bat). JARVIS: put GEMINI_API_KEY in a .env file next to this file.
 
 const https = require('https');
 const http = require('http');
@@ -14,7 +12,7 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 
-// .env next to this file (KEY=value lines): ANTHROPIC_API_KEY, JARVIS_MODEL, PORT ...
+// .env next to this file (KEY=value lines): GEMINI_API_KEY, JARVIS_MODEL, PORT ...
 try {
   for (const line of fs.readFileSync(path.join(__dirname, '.env'), 'utf8').split(/\r?\n/)) {
     const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
@@ -506,119 +504,78 @@ async function handlePc(req, res, url) {
 }
 
 // ---------------------------------------------------------------------------
-// JARVIS: the headset sends what you said (plus what's on screen); Claude answers with a
-// short spoken reply and a list of actions from a fixed menu, which the headset performs.
-// Two ways to reach Claude:
-//  · an Anthropic API key (ANTHROPIC_API_KEY in .env): the official SDK, with web search for tasks;
-//  · otherwise the Claude Code CLI that is logged in on this PC (no API key needed).
+// JARVIS: powered by Google Gemini API (GEMINI_API_KEY in .env).
+// Supports fast spoken replies, spatial OS actions, live camera vision (/jarvis/scan),
+// and Google Search-grounded background tasks (/jarvis/task) with zero extra npm deps.
 // ---------------------------------------------------------------------------
-const JARVIS_MODEL = process.env.JARVIS_MODEL || 'claude-opus-5-5';
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const JARVIS_MODEL = (process.env.JARVIS_MODEL || 'gemini-2.5-flash').trim();
 
-function findClaude() {
-  if (process.env.JARVIS_CLAUDE) return process.env.JARVIS_CLAUDE;
-  const exts = path.join(os.homedir(), '.vscode', 'extensions');
-  try {
-    const dirs = fs.readdirSync(exts).filter((d) => d.startsWith('anthropic.claude-code-')).sort().reverse();
-    for (const d of dirs) {
-      const p = path.join(exts, d, 'resources', 'native-binary', process.platform === 'win32' ? 'claude.exe' : 'claude');
-      if (fs.existsSync(p)) return p;
-    }
-  } catch (_) { /* no VS Code extension */ }
-  return 'claude'; // on PATH
-}
-const CLAUDE_BIN = findClaude();
-
-// ---- API-key mode (official Anthropic SDK) ----
-const USE_API = !!process.env.ANTHROPIC_API_KEY;
-let apiClient = null;
-function api() {
-  if (!apiClient) {
-    const mod = require('@anthropic-ai/sdk');
-    const Anthropic = mod.default || mod;
-    apiClient = new Anthropic(); // reads ANTHROPIC_API_KEY
+async function askGemini(prompt, { system = JARVIS_SYSTEM, imageBase64 = null, web = false, maxTokens = 1024 } = {}) {
+  if (!GEMINI_API_KEY) {
+    const err = new Error('Missing GEMINI_API_KEY');
+    err.code = 'NO_GEMINI_KEY';
+    throw err;
   }
-  return apiClient;
-}
-async function askApi(prompt, { system, effort = 'low', image = null, web = false, maxTokens = 2048 }) {
-  const content = [];
-  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: fs.readFileSync(image).toString('base64') } });
-  content.push({ type: 'text', text: prompt });
-  const messages = [{ role: 'user', content }];
-  for (let turn = 0; turn < 5; turn++) {
-    const res = await api().beta.messages.create({
-      model: JARVIS_MODEL,
-      max_tokens: maxTokens,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',          // if the model declines, the API retries on a fallback model
-      output_config: { effort },
-      system,
-      messages,
-      ...(web ? { tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 5 }] } : {}),
-    });
-    if (res.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: res.content }); continue; }
-    if (res.stop_reason === 'refusal') throw new Error('Claude declined this request');
-    return res.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+  const parts = [];
+  if (imageBase64) parts.push({ inline_data: { mime_type: 'image/jpeg', data: imageBase64 } });
+  parts.push({ text: prompt });
+  const payload = {
+    system_instruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: { maxOutputTokens: maxTokens, temperature: 0.4 },
+    ...(web ? { tools: [{ google_search: {} }] } : {}),
+  };
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(JARVIS_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(60000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error((data.error && data.error.message) || `Gemini HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
-  throw new Error('JARVIS took too long');
+  const cand = data.candidates && data.candidates[0];
+  const text = (cand && cand.content && cand.content.parts || [])
+    .map((p) => p.text || '')
+    .join('\n')
+    .trim();
+  if (!text) throw new Error('Empty response from Gemini');
+  return text;
 }
 
-const JARVIS_SYSTEM = `You are JARVIS, the AI assistant built into NeoView, a spatial operating system the user wears as a phone VR headset (stereo camera passthrough, immersive environments, floating app windows). Personality: Tony Stark's JARVIS - calm, precise, dry British wit, addresses the user as "sir" occasionally. Replies are SPOKEN aloud, so keep "say" to one or two short sentences (under 30 words), no markdown, no emoji, no lists.
+const JARVIS_SYSTEM = `You are JARVIS, the AI assistant built into VR-X, a spatial operating system the user wears as an ARCore 6-DOF phone VR headset (stereo camera passthrough, immersive environments, floating app windows). Personality: calm, sharp, helpful, concise. Replies are SPOKEN aloud, so keep "say" to one or two short sentences (under 30 words), no markdown, no emoji, no lists.
 
 Answer ONLY with one JSON object, no other text:
 {"say": "<what you speak>", "actions": [ ... ]}
 
 Available actions (use only these, only when the user asks for something they do; otherwise "actions": []):
-{"do":"open","app":"environments|cinema|planets|showroom|music|widgets|display|desktop|arc|repulsor|boxing|walk"}   (desktop = the PC's screen streamed into VR; arc = ARC 3D model viewer; repulsor = Repulsor Strike, the armored-gauntlet shooting game: open it when the user wants to play a game / suit up; boxing = Heavyweight, the boxing game against an AI opponent: open it for boxing / a fight; walk = a 3D courtyard you can walk through for real on Android, leaves VR mode)
-{"do":"close","app":"<same ids>"}   {"do":"close_all"}   {"do":"home"}   ("close the game" / "exit" / "quit" = close the foregroundApp from the state)
-{"do":"app","app":"boxing|repulsor","cmd":"<short phrase>"}   Controls the open game, using its own phrases.
-   boxing: "start the fight", "pause", "resume", "rematch", "ring mode", "real world mode", "easy", "pro", "champion", "how am I doing".
-   repulsor: "start", "pause", "resume", "restart", "arena room|forest|beach|summit|night sky|orbit|neon", "what's my score".
-{"do":"environment","id":"forest|grotto|beach|alpine|snow|milkyway|summit|island|space|sunset|neon|aurora|passthrough"}   (real 360 photo places: forest=Mossy Forest stream, grotto=Waterfall Grotto, beach=Hidden Beach, alpine=Alpine Lake, snow=Snowy Forest, milkyway=Milky Way desert night, summit=Mountain Summit, island=Island Lake; stylised: space=Orbit, sunset=Horizon, neon=Neon Drive, aurora=Polar Night; passthrough=the real room)
-{"do":"arc","model":"<ARC model id>"}   Opens ARC (the user's 3D model system) with that model on the holographic stage. Ids: mark50_reactor (the customisable Mark 50 arc reactor: 4 swappable layers) mark3 mark42 mark50 mark85 hulkbuster arc_reactor arc_reactor2 spider_classic iron_spider earth moon mars saturn sun solar_system black_hole pulsar atom dna heart brain car engine double_slit newton_cradle prism tesseract quantum_computer xray_machine gamma_rays photon laser collider tokamak cube sphere torus pyramid
-{"do":"arc","collection":"ironman|spiderman|space|physics|radiation|anatomy|machines|shapes"}   Opens ARC on a collection.
-{"do":"arc","cmd":"<short command>"}   Controls the open ARC model, using ARC's own phrases: "ar mode", "x-ray view", "wireframe", "solid", "explode it", "assemble it", "spin it", "stop rotating", "make it bigger", "make it smaller", "next model", "previous model", "show labels", "hide labels", "show me the <part name>", "open the faceplate", "repulsors on", "paint it gold", "turn on the detector", "reset view".
+{"do":"open","app":"environments|cinema|planets|showroom|music|widgets|display|desktop|arc|repulsor|boxing|walk"}
+{"do":"close","app":"<same ids>"}   {"do":"close_all"}   {"do":"home"}
+{"do":"app","app":"boxing|repulsor","cmd":"<short phrase>"}
+{"do":"environment","id":"forest|grotto|beach|alpine|snow|milkyway|summit|island|space|sunset|neon|aurora|passthrough"}
+{"do":"arc","model":"<ARC model id>"}   {"do":"arc","collection":"ironman|spiderman|space|physics|radiation|anatomy|machines|shapes"}   {"do":"arc","cmd":"<short command>"}
 {"do":"immersion","value":0-100}
-{"do":"follow","on":true|false}   (windows follow the head when on)
-{"do":"hands","on":true|false}   (hand tracking)
+{"do":"follow","on":true|false}
+{"do":"hands","on":true|false}
 {"do":"recenter"}
+{"do":"pin"}   (pin the active window to the real-world wall or desk via ARCore anchor)
+{"do":"diagnostics","on":true|false}   (show or hide the compact FPS / battery / tracking pill)
 {"do":"music","mood":"calm|cosmic|pulse"}   {"do":"music_stop"}
 {"do":"scan"}   (look through the camera and describe what is in front of the user)
-{"do":"hud","on":true|false,"style":"red|blue"}   (the HUD visor frame around the user's view: open / close it, or change its colour; style is optional)
 {"do":"timer","seconds":N,"label":"..."}
-{"do":"pc_open","url":"https://..."}   (open a website on the PC; also opens the PC screen in VR)
-{"do":"youtube","query":"..."}   (search YouTube on the PC)
+{"do":"pc_open","url":"https://..."}   {"do":"youtube","query":"..."}
 {"do":"pc_key","key":"space|enter|esc|left|right|up|down|f|k|m|f5|vol-up|vol-down|mute|play-pause|next-track|prev-track|back|forward|pgup|pgdn|home|end|tab"}
 {"do":"pc_type","text":"..."}   {"do":"pc_scroll","dir":"up|down"}
-{"do":"task","goal":"<complete instruction, self-contained>","label":"<2-4 word title>"}
-   Use "task" for anything that needs the INTERNET (news, live facts, prices, scores, looking something up, weather details) or WORK ON THE PC (find or read files, create a note or document, open a program, check something on the computer). A background agent with web search and access to the PC does it and reports back. When you start a task, "say" is a short acknowledgement like "On it, sir." Do not invent answers that need fresh information: use a task.
+{"do":"task","goal":"<complete instruction, self-contained>","label":"<2-4 word title>"}   (use for live web lookups like news, prices, weather, or scores; say a short acknowledgement like "On it.")
 
-Netflix and other DRM streaming sites show a black picture when the PC screen is streamed, which you may mention if relevant. For general questions just answer in "say". The current state of the headset is given with each request.`;
+For general questions just answer in "say". The current state of the headset is given with each request.`;
 
 const jarvisHistory = []; // last few exchanges, so follow-ups make sense
-
-function runClaude(prompt, {
-  tools = '', addDir = null, timeoutMs = 60000, system = JARVIS_SYSTEM, effort = 'low', extra = [], cwd = null, image = null,
-} = {}) {
-  if (USE_API) return askApi(prompt, { system, effort, image, web: /WebSearch/.test(tools), maxTokens: effort === 'low' ? 2048 : 8192 });
-  return new Promise((resolve, reject) => {
-    const args = ['-p', '--model', JARVIS_MODEL, '--effort', effort, '--output-format', 'text',
-      '--no-session-persistence', '--system-prompt', system, '--tools', tools, ...extra];
-    if (addDir) args.push('--add-dir', addDir, '--allowedTools', 'Read');
-    const child = spawn(CLAUDE_BIN, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: cwd || addDir || os.tmpdir() });
-    let out = '';
-    let err = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error('JARVIS timed out')); }, timeoutMs);
-    child.stdout.on('data', (d) => { out += d; });
-    child.stderr.on('data', (d) => { err += d; });
-    child.on('error', (e) => { clearTimeout(timer); reject(e); });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code !== 0 && !out.trim()) reject(new Error(err.trim() || `claude exited ${code}`));
-      else resolve(out.trim());
-    });
-    child.stdin.end(prompt);
-  });
-}
 
 function parseReply(text) {
   const m = text.match(/\{[\s\S]*\}/);
@@ -631,24 +588,11 @@ function parseReply(text) {
   return { say: text.replace(/[{}"]/g, '').slice(0, 600), actions: [] };
 }
 
-// ---- Tasks: a background Claude agent with web search and (when allowed) the PC -------------
-// Started by JARVIS's "task" action. Internet tools always; PC tools (PowerShell, files) only
-// while "Allow control from VR" is on (it can only be switched on at the PC itself).
-// Runs in "auto" permission mode: a safety check reviews every action, and destructive
-// commands are blocked outright on top of that.
-const TASK_DIR = path.join(os.homedir(), 'Desktop', 'JARVIS'); // where new files go
-const TASK_SYSTEM = `You are JARVIS, doing a task on the user's Windows PC while they wear their VR headset. They gave the instruction by voice, so interpret it sensibly and finish it without asking questions.
-Use your tools: web search / fetch for anything on the internet (news, facts, prices, scores), and PowerShell / file tools for work on this PC when available.
-Rules:
-- Never delete, move, rename or overwrite existing files; never uninstall software, change system settings, shut down, send messages or emails, post anything, log in anywhere, or spend money. If the request needs any of that, don't do it and say so.
-- New files (notes, summaries, documents) go in ${TASK_DIR} (create the folder if needed).
-- Opening a program or website for the user is fine (Start-Process).
-- Be quick: a few tool calls, not an investigation.
+// ---- Tasks: background Gemini lookup with Google Search grounding --------------------------
+const TASK_SYSTEM = `You are JARVIS, performing a quick web lookup for a user wearing a spatial VR headset.
+Use Google Search when needed for live facts, news, weather, prices, or scores.
 Finish with ONLY this JSON, nothing else:
 {"say": "<the result, spoken aloud: 1-3 short sentences, under 45 words, no markdown>", "detail": "<the result as text for a small panel, under 300 characters>", "title": "<2-4 word title>"}`;
-const PC_DENY = ['Remove-Item', 'rm ', 'del ', 'rmdir', 'rd ', 'Clear-Content', 'Format-', 'Stop-Computer', 'Restart-Computer', 'shutdown',
-  'Set-ItemProperty', 'reg ', 'Uninstall', 'Stop-Process', 'taskkill', 'Move-Item', 'Rename-Item', 'Set-ExecutionPolicy', 'bcdedit', 'diskpart', 'cipher']
-  .map((c) => `PowerShell(${c}*)`).join(',');
 const tasks = new Map(); // id -> { status, label, say, detail, started }
 let taskSeq = 0;
 
@@ -657,14 +601,9 @@ function startTask(goal, label) {
   const t = { id, status: 'running', label: label || 'Task', goal, say: '', detail: '', started: Date.now() };
   tasks.set(id, t);
   for (const [k, v] of tasks) if (Date.now() - v.started > 3600e3) tasks.delete(k);
-  const withPc = pc.allowed && !USE_API;   // PC tools need the Claude Code CLI; with an API key, tasks use web search
-  const tools = withPc ? 'WebSearch,WebFetch,Read,Glob,Grep,PowerShell,Write,Edit' : 'WebSearch,WebFetch';
-  const extra = ['--permission-mode', 'auto', '--permission-prompts', 'none', '--allowedTools', tools];
-  if (withPc) extra.push('--disallowedTools', PC_DENY, '--add-dir', os.homedir());
-  const prompt = `Task (spoken by the user): ${goal}\nTime: ${new Date().toString()}\n` +
-    (withPc ? `You can use this PC. Home folder: ${os.homedir()}.` : 'You can NOT touch this PC right now (only the internet). If the task needs the PC, say they should switch on "Allow control from VR" on the PC page.');
-  console.log(`  [task ${id}] start (${withPc ? 'web + PC' : 'web only'}): ${goal}`);
-  runClaude(prompt, { system: TASK_SYSTEM, tools, extra, effort: 'medium', timeoutMs: 4 * 60e3, cwd: os.homedir() })
+  const prompt = `Task (spoken by the user): ${goal}\nTime: ${new Date().toString()}`;
+  console.log(`  [task ${id}] start (Gemini + Search): ${goal}`);
+  askGemini(prompt, { system: TASK_SYSTEM, web: true, maxTokens: 1024 })
     .then((out) => {
       const m = out.match(/\{[\s\S]*\}/);
       let j = null;
@@ -677,7 +616,7 @@ function startTask(goal, label) {
     })
     .catch((err) => {
       t.status = 'failed';
-      t.say = 'I couldn\'t finish that task, sir.';
+      t.say = 'I couldn\'t finish that task.';
       t.detail = String(err.message || err).slice(0, 200);
       console.warn(`  [task ${id}] failed: ${t.detail}`);
     });
@@ -851,7 +790,7 @@ async function handleJarvis(req, res, url) {
       const hist = jarvisHistory.map((h) => `User: ${h.q}\nJARVIS: ${h.a}`).join('\n');
       const prompt = `${hist ? `Earlier in this session:\n${hist}\n\n` : ''}Headset state: ${JSON.stringify(body.state || {})}\nTime: ${new Date().toString()}\n\nUser says: "${text}"`;
       const t0 = Date.now();
-      const reply = parseReply(await runClaude(prompt));
+      const reply = parseReply(await askGemini(prompt));
       jarvisHistory.push({ q: text, a: reply.say });
       if (jarvisHistory.length > 6) jarvisHistory.shift();
       console.log(`  [jarvis] "${text}" -> "${reply.say}" ${JSON.stringify(reply.actions)} (${Date.now() - t0} ms)`);
@@ -861,15 +800,11 @@ async function handleJarvis(req, res, url) {
       const body = await readBody(req, 6 * 1024 * 1024);
       const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image || ''));
       if (!m) return json(400, { error: 'expected a JPEG data URL' });
-      fs.mkdirSync(SCAN_DIR, { recursive: true });
-      const file = path.join(SCAN_DIR, `scan-${Date.now()}.jpg`);
-      fs.writeFileSync(file, Buffer.from(m[1], 'base64'));
       const question = String(body.question || 'What do you see?').slice(0, 300);
-      const prompt = `The user asked you to scan their surroundings. Read the camera image at ${file} (the view through their headset) and answer: "${question}".\n` +
-        'Reply with ONLY this JSON: {"say": "<1-2 spoken sentences>", "items": [{"label": "<short name>", "note": "<under 8 words>", "x": <0-1>, "y": <0-1>}]} listing up to 5 notable things you see. x and y are the centre of that thing in the image as fractions of its width and height (0,0 = top-left), as accurately as you can: labels are pinned to those points.';
+      const prompt = `The user asked you to scan their surroundings through their headset camera and answer: "${question}".\n` +
+        'Reply with ONLY this JSON: {"say": "<1-2 spoken sentences>", "items": [{"label": "<short name>", "note": "<under 8 words>", "x": <0-1>, "y": <0-1>}]} listing up to 5 notable things you see. x and y are the centre of that thing in the image as fractions of its width and height (0,0 = top-left).';
       const t0 = Date.now();
-      const out = await runClaude(USE_API ? prompt.replace(`Read the camera image at ${file}`, 'Look at this camera image') : prompt, { tools: 'Read', addDir: SCAN_DIR, timeoutMs: 90000, image: file });
-      fs.rm(file, { force: true }, () => {});
+      const out = await askGemini(prompt, { imageBase64: m[1], maxTokens: 1024 });
       const mm = out.match(/\{[\s\S]*\}/);
       let reply = { say: out.slice(0, 400), items: [] };
       try { if (mm) { const j = JSON.parse(mm[0]); reply = { say: String(j.say || ''), items: Array.isArray(j.items) ? j.items.slice(0, 6) : [] }; } } catch (_) { /* keep text */ }
@@ -879,12 +814,10 @@ async function handleJarvis(req, res, url) {
     return json(404, { error: 'unknown' });
   } catch (err) {
     console.warn('  [jarvis]', err.message || err);
-    // say what to do about it, in plain words (JARVIS speaks this)
     let say = null;
-    if (err.code === 'ENOENT') say = 'I need an Anthropic API key, sir. Put it in the .env file on the PC, then restart NeoView.';
-    else if (err.status === 401 || err.status === 403) say = 'My API key was rejected, sir. Check the key in the .env file on the PC, then restart NeoView.';
-    else if (err.status === 429) say = 'I\'m being rate limited, sir. Give me a moment and try again.';
-    else if (err.status === 400 && /credit|billing|balance/i.test(String(err.message))) say = 'The API account is out of credit, sir. Add credit in the Anthropic console.';
+    if (err.code === 'NO_GEMINI_KEY') say = 'I need a Gemini API key. Add GEMINI_API_KEY to your .env file on the PC, then restart the server.';
+    else if (err.status === 400 || err.status === 401 || err.status === 403) say = 'My Gemini API key was rejected. Check GEMINI_API_KEY in your .env file and restart.';
+    else if (err.status === 429) say = 'Gemini rate limit reached. Give me a moment and try again.';
     return json(500, { error: String(err.message || err), say });
   }
 }
@@ -985,7 +918,7 @@ https.createServer(creds, handle).listen(HTTPS_PORT, '0.0.0.0', () => {
   console.log(`\n  On this computer: localhost:${HTTP_PORT}  (or https://localhost:${HTTPS_PORT})`);
   console.log(`  PC Screen share:  localhost:${HTTP_PORT}/desktop.html`);
   console.log(`  Live view:        localhost:${HTTP_PORT}/live.html`);
-  console.log(USE_API ? '  JARVIS: using your Anthropic API key (.env)' : '  JARVIS: using Claude Code CLI (or set ANTHROPIC_API_KEY in .env)');
+  console.log(GEMINI_API_KEY ? `  JARVIS: Gemini API active (${JARVIS_MODEL})` : '  JARVIS: set GEMINI_API_KEY in .env to enable Gemini AI');
   console.log('');
 });
 

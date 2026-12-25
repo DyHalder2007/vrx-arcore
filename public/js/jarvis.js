@@ -1,14 +1,11 @@
-// JARVIS: voice assistant with an Iron-Man-style HUD.
+// JARVIS: spatial voice assistant powered by Google Gemini API (clean glass card UI).
 //  · Say "Hey Jarvis, …" (wake word, on by default) or tap the JARVIS button and speak.
-//    The phone's own microphone listens; the reply is spoken on the phone.
-//  · Common commands run instantly on the headset; everything else goes to Claude on the PC
-//    (/jarvis/ask), which answers with a spoken reply plus actions from a fixed menu.
-//  · "Scan" sends a camera frame to Claude and shows what it sees.
-// HUD artwork (assets/hud/*.jpg) is layered with additive blending, black = transparent.
+//  · Common commands run instantly on the headset; everything else goes to Gemini on the PC
+//    (/jarvis/ask), which answers with a spoken reply plus spatial OS actions.
+//  · "Scan" sends a live camera frame (browser video or native ARCore snapshot) to Gemini Vision.
 import * as THREE from 'three';
 import { clamp, damp } from './ui.js';
 import { NotifyView, loadFonts } from './jarvis-hud.js';
-import { HudFrame } from './hud-frame.js';
 import { ScanLabels } from './scan-labels.js';
 import { loadArc, customModelId } from './apps/arc.js';
 
@@ -112,8 +109,9 @@ export class Jarvis {
     this.needsTap = false;        // iOS refused to start the mic without a tap
     this.lastCheck = 0;
     this.notify = new NotifyView(this);
-    this.dash = new HudFrame(ctx, { mode: 'jarvis', jarvis: this }); // the HUD: a visor frame
-    this.labels = new ScanLabels(ctx);                                   // ARC-style labels on scanned things
+    // Legacy Iron Man visor HUD removed; keep lightweight no-op stub for clean glass NotifyView only.
+    this.dash = { open: false, show() {}, hide() {}, draw() {}, drawAll() {}, setStyle() {}, update() {} };
+    this.labels = new ScanLabels(ctx);                                   // floating labels on scanned things
     this.pickVoice();
     if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => this.pickVoice();
     loadFonts().then(() => this.redraw());
@@ -581,12 +579,9 @@ export class Jarvis {
   // Instant replies for the everyday commands (no round trip to the PC).
   localIntent(t) {
     t = t.replace(WAKE_ANY, '').replace(/[.!?]+$/, '').trim();
-    if (/^(open|show|turn on|activate|bring up)( the| my)? hud$|^hud on$/.test(t)) return { say: 'HUD online.', actions: [{ do: 'hud', on: true }] };
-    if (/^(close|hide|turn off|deactivate)( the| my)? hud$|^hud off$/.test(t)) return { say: 'HUD offline.', actions: [{ do: 'hud', on: false }] };
-    if (/^(switch to |use |make it |make the hud )?(the )?(red|blue)( and (blue|red))?( hud)?$|^hud (red|blue)$/.test(t) && /hud|^(switch|use|make)/.test(t)) {
-      const style = /red/.test(t) ? 'red' : 'blue';
-      return { say: style === 'red' ? 'Red and blue HUD.' : 'Blue HUD.', actions: [{ do: 'hud', on: true, style }] };
-    }
+    if (/^pin( this| window)?( to( the)? (wall|desk|surface))?$/.test(t)) return { say: 'Pinning window to surface.', actions: [{ do: 'pin' }] };
+    if (/^(show|open|turn on)( the)? (fps|stats|diagnostics)( pill| hud)?$/.test(t)) return { say: 'Diagnostics pill online.', actions: [{ do: 'diagnostics', on: true }] };
+    if (/^(hide|close|turn off)( the)? (fps|stats|diagnostics)( pill| hud)?$/.test(t)) return { say: 'Diagnostics pill hidden.', actions: [{ do: 'diagnostics', on: false }] };
     // The app in front of you (a game, ARC, cinema…) gets first say: "close the game", "pause",
     // "switch to real world", "rematch"… go straight to it.
     const fg = this.foreground();
@@ -675,11 +670,8 @@ export class Jarvis {
           case 'music': ctx.launch('music'); ctx.apps.music.playMood(['calm', 'cosmic', 'pulse'].includes(a.mood) ? a.mood : 'calm'); break;
           case 'music_stop': if (ctx.apps.music) ctx.apps.music.stop(); break;
           case 'scan': this.scan(a.question); break;
-          case 'hud':
-            if (a.style === 'red' || a.style === 'blue') { this.dash.setStyle(a.style); ctx.settings.hudStyle = a.style; ctx.saveSettings(); }
-            if (a.on === true) this.openDashboard();
-            else if (a.on === false) this.dash.hide();
-            break;
+          case 'pin': if (ctx.pinActiveWindow) ctx.pinActiveWindow(); break;
+          case 'diagnostics': if (ctx.setDiagnostics) ctx.setDiagnostics(!!a.on); break;
           case 'task': this.startTask(a.goal, a.label); break;
           case 'timer': this.timer(Number(a.seconds) || 60, String(a.label || 'Timer')); break;
           case 'pc_open': if (/^https?:\/\//.test(a.url)) desktop().openUrl(a.url); break;
@@ -703,7 +695,7 @@ export class Jarvis {
     this.timers.push(id);
   }
 
-  // ---- scanning ----
+  // ---- scanning (browser video OR native ARCore camera snapshot) ----
   async scan(question) {
     const v = this.video;
     this.items = [];
@@ -711,14 +703,20 @@ export class Jarvis {
     this.setState('scanning');
     this.show();
     this.scanT = 0;
-    if (!v.videoWidth) { this.setState('thinking'); this.speak('My optical sensors are offline, sir.'); return; }
-    const w = 1024;
-    const h = Math.round(w * v.videoHeight / v.videoWidth);
-    const cv = document.createElement('canvas');
-    cv.width = w;
-    cv.height = h;
-    cv.getContext('2d').drawImage(v, 0, 0, w, h);
-    const image = cv.toDataURL('image/jpeg', 0.82);
+    let image = '';
+    if (window.VRXNative && typeof window.VRXNative.captureFrame === 'function') {
+      try { image = String(window.VRXNative.captureFrame() || ''); } catch (_) {}
+    }
+    if (!image) {
+      if (!v.videoWidth) { this.setState('thinking'); this.speak('My optical sensors are offline.'); return; }
+      const w = 1024;
+      const h = Math.round(w * v.videoHeight / v.videoWidth);
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      cv.getContext('2d').drawImage(v, 0, 0, w, h);
+      image = cv.toDataURL('image/jpeg', 0.82);
+    }
     // where the head pointed when the picture was taken: labels are pinned in that frame
     const shotQuat = this.ctx.camera.getWorldQuaternion(new THREE.Quaternion());
     this.labels.clear();

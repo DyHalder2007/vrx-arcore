@@ -1,11 +1,11 @@
 // NeoView: a spatial "OS" for a phone in a VR box.
 // Camera passthrough + stereo split screen + head tracking + immersive environments + gaze-driven apps.
 import * as THREE from 'three';
-import { Gaze, Toast, Sound, D2R, clamp, damp, TEX, updateAllPanelCurves } from './js/ui.js';
+import { Gaze, Toast, Sound, D2R, clamp, damp, TEX, updateAllPanelCurves, getManagedPanels } from './js/ui.js';
 import { Hands } from './js/hands.js';
 import { Tracker } from './js/tracker.js';
 import { Environments, ENVIRONMENTS } from './js/environments.js';
-import { createHome, createDock } from './js/home.js';
+import { createHome, createDock, createDiagnosticsPill } from './js/home.js';
 import { createShowroom } from './js/apps/showroom.js';
 import { createEnvironmentsApp } from './js/apps/environments-app.js';
 import { createDisplayApp } from './js/apps/display.js';
@@ -20,6 +20,7 @@ import { createWebPanel } from './js/apps/webpanel.js';
 import { createArc } from './js/apps/arc.js';
 import { createRepulsor } from './js/apps/repulsor.js';
 import { createBoxing } from './js/apps/boxing.js';
+import { createJarvisPanel } from './js/apps/jarvis-panel.js';
 import { saveLayout, loadLayout } from './js/layouts.js';
 import { Cast } from './js/cast.js';
 import { Jarvis, primeVoice } from './js/jarvis.js';
@@ -91,6 +92,45 @@ window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
 };
 window.__arcoreHands = (dets) => {
   if (hands) hands.feedNative(dets);
+};
+const deviceInfo = { bat: -1, charging: false, tempC: 0, wifiBars: -1, wifiMbps: 0, notifEnabled: false };
+window.__arcoreDeviceInfo = (bat, charging, tempC, wifiBars, wifiMbps, notifEnabled) => {
+  deviceInfo.bat = Number(bat); deviceInfo.charging = !!charging; deviceInfo.tempC = Number(tempC) || 0;
+  deviceInfo.wifiBars = Number(wifiBars); deviceInfo.wifiMbps = Number(wifiMbps) || 0; deviceInfo.notifEnabled = !!notifEnabled;
+};
+window.__arcoreNotification = (app, title, text) => {
+  const body = [title, text].filter(Boolean).join(': ').slice(0, 110);
+  const msg = `🔔 ${app}${body ? ` · ${body}` : ''}`;
+  if (sound) sound.blip(988, 0.10, 0.035, 'sine', 1.25);
+  if (ctx && ctx.jarvis && ctx.jarvis.isOpen) ctx.jarvis.notice(body || app, 4500, { label: app, icon: 'bell' });
+  else if (toast) toast.show(msg, 4500);
+};
+let pendingPinTarget = null;
+let planeDisableTimer = 0;
+const _pinWorld = new THREE.Vector3();
+const _pinCam = new THREE.Vector3();
+window.__arcorePinResult = (anchorId, tx, ty, tz, qx, qy, qz, qw, kind) => {
+  const target = pendingPinTarget;
+  pendingPinTarget = null;
+  if (!target) return;
+  if (!anchorId || kind === 'none') {
+    if (ctx) ctx.toast('Look at a well-lit wall or desk and tap Pin again', 2400);
+    return;
+  }
+  // Convert ARCore anchor position into VR-X world-local space matching our aligned camera frame.
+  _pinWorld.set(tx, ty, tz).sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
+  camera.getWorldPosition(_pinCam);
+  // Nudge slightly (4 cm) off the physical surface toward the user so panels never clip into the wall.
+  const toCam = _pinCam.clone().sub(_pinWorld);
+  if (toCam.lengthSq() > 1e-4) _pinWorld.addScaledVector(toCam.normalize(), 0.04);
+  if (target.parent) target.parent.worldToLocal(_pinWorld);
+  target.position.copy(_pinWorld);
+  const camLocal = target.parent ? target.parent.worldToLocal(_pinCam.clone()) : _pinCam;
+  target.rotation.set(0, Math.atan2(camLocal.x - target.position.x, camLocal.z - target.position.z), 0);
+  target.userData.arcoreAnchorId = anchorId;
+  if (settings.follow) setFollow(false);
+  if (sound) sound.click();
+  if (ctx) ctx.toast(`📌 Pinned to real ${kind === 'wall' ? 'wall' : kind === 'desk' ? 'desk' : 'surface'}`, 2200);
 };
 
 let stream = null;
@@ -782,8 +822,8 @@ const APP_FACTORIES = {
   desktop: createDesktop,
   keyboard: createKeyboardApp,
   youtube: createWebPanel,
-  // JARVIS always exists (it listens for its name); the Home icon just summons it.
-  jarvis: (c) => ({ open: () => c.jarvis.summon(), close: () => c.jarvis.close(), update() {}, get isOpen() { return c.jarvis.isOpen; } }),
+  // 3D Holographic J.A.R.V.I.S. Control Panel (Gemini AI).
+  jarvis: createJarvisPanel,
 };
 
 // Immersion: 0 = your room (passthrough) … 1 = fully inside the environment.
@@ -989,8 +1029,21 @@ function initThree() {
 
   gaze = new Gaze(camera, sound);
   gaze.snapGrid = settings.snapGrid !== false;
+  gaze.onResizeStart = () => { if (ctx) ctx.toast('↔ Two-Hand Resize', 1200); };
   toast = new Toast(camera);
-  hands = new Hands({ camera, gaze, toast: (m, ms) => toast.show(m, ms), tracker: () => tracker, fps: () => fpsShown }, els.video);
+  hands = new Hands({
+    camera, gaze,
+    toast: (m, ms) => toast.show(m, ms),
+    tracker: () => tracker,
+    fps: () => fpsShown,
+    onPalmMenu: () => {
+      if (!ctx) return;
+      sound.whoosh();
+      ctx.home.toggle();
+      if (ctx.dock && ctx.dock.summon) ctx.dock.summon();
+      ctx.toast('✋ Palm Menu', 1200);
+    },
+  }, els.video);
   if (ARCORE_MODE) {
     hands.nativeMode = true;
     hands.status = 'ready';
@@ -1120,6 +1173,39 @@ function initThree() {
     snapGridOn: () => settings.snapGrid !== false,
     handsOn: () => settings.hands,
     focusDimOn: () => focusDimOn,
+    diagnosticsOn: () => !!(ctx.diagnostics && ctx.diagnostics.isOpen),
+    setDiagnostics: (on) => { if (ctx.diagnostics) ctx.diagnostics.setEnabled(on); },
+    deviceInfo: () => ({ ...deviceInfo, arcore: ARCORE_MODE, tracking: arcoreState.tracking }),
+    openNotificationSettings: () => {
+      if (window.VRXNative && typeof window.VRXNative.openNotificationSettings === 'function') {
+        try { window.VRXNative.openNotificationSettings(); } catch (_) {}
+      } else ctx.toast('Phone notifications require the VR-X ARCore APK', 2200);
+    },
+    pinActiveWindow: () => {
+      const panels = Array.from(getManagedPanels()).filter((p) => p && p.visible && p.parent);
+      if (!panels.length) { ctx.toast('Open a window first to pin it', 2000); return; }
+      // Pick the panel closest to your current gaze direction.
+      const camP = camera.getWorldPosition(new THREE.Vector3());
+      const fwd = headForward().clone();
+      let best = panels[0], bestDot = -2;
+      for (const p of panels) {
+        const d = p.getWorldPosition(new THREE.Vector3()).sub(camP).normalize().dot(fwd);
+        if (d > bestDot) { bestDot = d; best = p; }
+      }
+      if (ARCORE_MODE && window.VRXNative && typeof window.VRXNative.hitTestPin === 'function') {
+        pendingPinTarget = best;
+        try { window.VRXNative.setPlaneFinding(true); } catch (_) {}
+        clearTimeout(planeDisableTimer);
+        planeDisableTimer = setTimeout(() => {
+          try { window.VRXNative.setPlaneFinding(false); } catch (_) {}
+        }, 5000);
+        ctx.toast('📌 Scanning wall/desk surface…', 1500);
+        setTimeout(() => { try { window.VRXNative.hitTestPin(); } catch (_) {} }, 250);
+      } else {
+        if (settings.follow) setFollow(false);
+        ctx.toast('📌 Window locked in space (Follow OFF)', 2000);
+      }
+    },
     quality: () => quality,
     stats: () => ({
       fps: fpsShown,
@@ -1134,6 +1220,7 @@ function initThree() {
   ctx.env = env;
   ctx.home = createHome(ctx);
   ctx.dock = createDock(ctx);
+  ctx.diagnostics = createDiagnosticsPill(ctx);
   ctx.liveViewers = () => liveViewers;
   ctx.jarvis = new Jarvis(ctx, els.video);
   cast = new Cast({
@@ -1281,6 +1368,7 @@ function loop(now) {
   gaze.update(dt);
   ctx.home.update(t, dt);
   ctx.dock.update(t, dt);
+  if (ctx.diagnostics) ctx.diagnostics.update(t, dt);
   for (const id in apps) apps[id].update(t, dt);
   updateAllPanelCurves(ctx);
   ctx.jarvis.update(t, dt);

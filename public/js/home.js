@@ -182,12 +182,13 @@ export function createDock(ctx) {
     { label: 'Home', icon: 'home', act: () => ctx.home.toggle() },
     { label: () => (ctx.cameraOn() ? 'Camera ON' : 'Camera OFF'), icon: () => (ctx.cameraOn() ? 'camera' : 'cameraOff'), act: () => ctx.setCamera(!ctx.cameraOn()), active: () => ctx.cameraOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.55)' },
     { label: 'Worlds', icon: 'environments', act: () => ctx.launch('environments') },
-    { label: () => (ctx.focusDimOn && ctx.focusDimOn() ? 'Focus Dim ON' : 'Focus Dim'), icon: 'bulb', act: () => ctx.setFocusDim && ctx.setFocusDim(!ctx.focusDimOn()), active: () => !!(ctx.focusDimOn && ctx.focusDimOn()), accent: '#ffd60a' },
+    { label: 'Pin Wall', icon: 'target', act: () => ctx.pinActiveWindow && ctx.pinActiveWindow(), accent: '#64d2ff' },
+    { label: () => (ctx.diagnosticsOn && ctx.diagnosticsOn() ? 'Stats ON' : 'Stats HUD'), icon: 'display', act: () => ctx.setDiagnostics && ctx.setDiagnostics(!ctx.diagnosticsOn()), active: () => !!(ctx.diagnosticsOn && ctx.diagnosticsOn()), accent: '#30d158' },
     { label: 'Keyboard', icon: 'keyboard', act: () => ctx.launch('keyboard') },
     { label: () => (ctx.handsOn() ? 'Hands ON' : 'Hands OFF'), icon: 'hand', act: () => ctx.setHands(!ctx.handsOn()), active: () => ctx.handsOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.45)' },
     { label: () => (ctx.follow() ? 'Follow ON' : 'Follow OFF'), icon: 'follow', act: () => ctx.setFollow(!ctx.follow()), active: () => ctx.follow() },
     { label: 'PC Screen', icon: 'desktop', act: () => ctx.launch('desktop') },
-    { label: 'Jarvis', icon: 'jarvis', act: () => ctx.jarvis && ctx.jarvis.summon(), active: () => !!(ctx.jarvis && ctx.jarvis.micState === 'wake'), accent: '#0b6b80' },
+    { label: 'Jarvis', icon: 'jarvis', act: () => ctx.launch('jarvis'), active: () => !!((ctx.apps.jarvis && ctx.apps.jarvis.isOpen) || (ctx.jarvis && ctx.jarvis.micState === 'wake')), accent: '#00c7ff' },
     { label: 'Close All', icon: 'clear', act: () => ctx.closeAll() },
     { label: 'Recenter', icon: 'recenter', act: () => { ctx.recenter(); } },
     exitBtn,
@@ -227,8 +228,11 @@ export function createDock(ctx) {
     const dimText = ctx.focusDimOn && ctx.focusDimOn() ? '   ·   💡 Dim' : '';
     const fpsVal = ctx.stats ? ctx.stats().fps : 0;
     const fpsText = fpsVal ? `   ·   ${fpsVal} FPS` : '';
+    const dev = ctx.deviceInfo ? ctx.deviceInfo() : null;
+    const nativeBat = dev && dev.bat >= 0 ? `   ·   ${dev.charging ? '⚡' : '🔋'} ${dev.bat}%${dev.tempC > 0 ? ` ${dev.tempC.toFixed(0)}°C` : ''}` : batText;
+    const wifiText = dev && dev.wifiBars >= 0 ? `   ·   📶 ${dev.wifiMbps ? `${dev.wifiMbps}M` : `${dev.wifiBars}/4`}` : '';
     const bgText = !ctx.cameraOn() ? (imm === 0 ? 'Camera Off' : `${env ? env.name : ''} ${imm}%`) : (imm === 0 ? 'Passthrough' : `${env ? env.name : ''} ${imm}%`);
-    const text = `${live}${timeStr()}   ·   ${bgText}${dimText}${batText}${trkText}${fpsText}${micText}`;
+    const text = `${live}${timeStr()}   ·   ${bgText}${dimText}${nativeBat}${wifiText}${trkText}${fpsText}${micText}`;
     if (text === lastStatus) return;
     lastStatus = text;
     status.userData.redraw((c, W, H) => {
@@ -454,6 +458,13 @@ export function createDock(ctx) {
   }
 
   return {
+    summon() {
+      shown = true;
+      hoverHoldUntil = performance.now() + 2600;
+      place();
+      for (const tb of toggles) tb.userData.redraw();
+      drawStatus();
+    },
     update(t, dt) {
       const now = performance.now();
       const pitch = ctx.headPitch();
@@ -490,6 +501,68 @@ export function createDock(ctx) {
         tipVis = 0;
         tooltip.visible = false;
       }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Quick Performance / Diagnostics Pill: ultra-lightweight 2 Hz top-center HUD
+// showing FPS, ARCore tracking state, Battery/Temp, Wi-Fi, and Hand tracking.
+// ---------------------------------------------------------------------------
+export function createDiagnosticsPill(ctx) {
+  const pill = canvasPlane(0.46, 0.042, null, { ppm: 900 });
+  pill.position.set(0, 0.22, -0.82);
+  pill.renderOrder = 95;
+  if (pill.material) { pill.material.depthTest = false; pill.material.opacity = 0; }
+  pill.visible = false;
+  ctx.camera.add(pill);
+
+  let enabled = !!ctx.settings.diagnostics;
+  let vis = 0;
+  let lastDrawMs = 0;
+  let lastLine = '';
+
+  function redraw(line) {
+    if (line === lastLine) return;
+    lastLine = line;
+    pill.userData.redraw((c, W, H) => {
+      drawGlass(c, W, H, H / 2, { tint: [10, 18, 30], alpha: 0.86, border: 0.55 });
+      c.fillStyle = '#e8f6ff';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      const sz = fitText(c, line, 600, H * 0.44, W - 24);
+      c.font = font(600, sz);
+      c.fillText(line, W / 2, H / 2 + 0.5);
+    });
+  }
+
+  return {
+    get isOpen() { return enabled; },
+    setEnabled(on) {
+      enabled = !!on;
+      ctx.settings.diagnostics = enabled;
+      ctx.saveSettings();
+      if (enabled) lastLine = '';
+    },
+    update(t, dt) {
+      const nv = damp(vis, enabled ? 1 : 0, 12, dt);
+      if (Math.abs(nv - vis) > 0.002) {
+        vis = nv < 0.005 && !enabled ? 0 : nv;
+        if (pill.material) pill.material.opacity = vis;
+        pill.visible = vis > 0.005;
+      }
+      if (!enabled) return;
+      const now = performance.now();
+      if (now - lastDrawMs < 500) return;
+      lastDrawMs = now;
+      const st = ctx.stats ? ctx.stats() : { fps: 0 };
+      const dev = ctx.deviceInfo ? ctx.deviceInfo() : null;
+      const trk = dev && dev.arcore ? (dev.tracking ? 'ARCore OK' : 'ARCore LIM') : '3-DOF';
+      const bat = dev && dev.bat >= 0 ? `${dev.charging ? '⚡' : '🔋'}${dev.bat}%${dev.tempC > 0 ? ` ${dev.tempC.toFixed(0)}°C` : ''}` : '';
+      const wifi = dev && dev.wifiBars >= 0 ? `📶${dev.wifiMbps ? `${dev.wifiMbps}M` : `${dev.wifiBars}/4`}` : '';
+      const hnd = ctx.hands && ctx.hands.active ? `✋${ctx.hands.count}H` : (ctx.handsOn && ctx.handsOn() ? '✋Idle' : '✋Off');
+      const parts = [`${st.fps || 0} FPS`, trk, bat, wifi, hnd].filter(Boolean);
+      redraw(parts.join('  ·  '));
     },
   };
 }

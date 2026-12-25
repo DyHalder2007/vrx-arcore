@@ -11,7 +11,7 @@ const CONNECTIONS = [
 ];
 const SEND_HZ = 60;          // run at full camera cadence (gated by video.currentTime so zero duplicates)
 const IDLE_HZ = 20;          // fast ~50 ms wake-up when raising hand while staying light when idle
-const LOST_MS = 260;
+const LOST_MS = 320;
 const GRAB_W = 192;          // 192x144 crisp dual-hand capture while staying fast on Android
 const PINCH_FREEZE_MS = 110; // lock cursor on pinch onset so fast taps never slip off buttons
 const DEADZONE = 0.0009;     // suppress tiny stationary landmark tremor
@@ -19,7 +19,7 @@ const TIP_JOINTS = new Set([4, 8, 12, 16, 20]);
 
 // One-Euro filter: rock-steady when hovering, instant when sweeping fast.
 class OneEuro {
-  constructor(minCutoff = 1.6, beta = 2.2, dCutoff = 1.8) {
+  constructor(minCutoff = 1.35, beta = 2.6, dCutoff = 1.6) {
     Object.assign(this, { minCutoff, beta, dCutoff, x: null, dx: 0 });
   }
   static alpha(cutoff, dt) { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); }
@@ -53,9 +53,12 @@ class Hand {
     this.halfTargetX = 0;
     this.halfTargetY = 0;
     this.prevPinchRatio = 1;
+    this.smoothPinchRatio = 1;
     this.pinchFreezeUntil = 0;
     this.fx = new OneEuro();
     this.fy = new OneEuro();
+    this.fhx = new OneEuro(1.8, 2.0, 1.8);
+    this.fhy = new OneEuro(1.8, 2.0, 1.8);
     this.pts = null;
     this.wrist = null;
     this.lastSeen = 0;
@@ -200,8 +203,10 @@ export class Hands {
     const dist = (i, j) => Math.hypot((p[i][0] - p[j][0]) * a, p[i][1] - p[j][1]);
     // Tilt-proof palm scale: uses both wrist->middle and knuckle-width so tilting your hand never causes false pinches
     const palm = Math.max(1e-3, dist(0, 9), dist(5, 17) * 1.15);
-    const pinchRatio = dist(4, 8) / palm;
+    const rawPinchRatio = dist(4, 8) / palm;
     const wasActive = h.active;
+    h.smoothPinchRatio = wasActive ? (h.smoothPinchRatio * 0.45 + rawPinchRatio * 0.55) : rawPinchRatio;
+    const pinchRatio = h.smoothPinchRatio;
     h.active = true;
     h.lastSeen = now;
     h.pts = p;
@@ -241,11 +246,16 @@ export class Hands {
     // Exact midpoint of the line joining thumb tip (4) and index fingertip (8)
     const mx = (p[4][0] + p[8][0]) * 0.5;
     const my = (p[4][1] + p[8][1]) * 0.5;
-    h.halfTargetX = (p[8][0] - p[4][0]) * 0.5;
-    h.halfTargetY = (p[8][1] - p[4][1]) * 0.5;
+    const rawHalfX = (p[8][0] - p[4][0]) * 0.5;
+    const rawHalfY = (p[8][1] - p[4][1]) * 0.5;
     if (!wasActive) {
-      h.fx.reset(); h.fy.reset(); h.vx = 0; h.vy = 0; h.pinchFreezeUntil = 0;
-      h.halfX = h.halfTargetX; h.halfY = h.halfTargetY;
+      h.fx.reset(); h.fy.reset(); h.fhx.reset(); h.fhy.reset();
+      h.vx = 0; h.vy = 0; h.pinchFreezeUntil = 0;
+      h.halfTargetX = rawHalfX; h.halfTargetY = rawHalfY;
+      h.halfX = rawHalfX; h.halfY = rawHalfY;
+    } else {
+      h.halfTargetX = h.fhx.filter(rawHalfX, dt);
+      h.halfTargetY = h.fhy.filter(rawHalfY, dt);
     }
     // Calm down while pinching or pre-pinching, smooth and responsive when moving.
     const calm = h.pinching || pinchRatio < 0.44;
@@ -340,6 +350,18 @@ export class Hands {
         h.pinch = damp(h.pinch, h.pinching ? 1 : h.pinchTarget * 0.6, 22, dt);
         this.toLocal(h.cursor.x, h.cursor.y, h.local).normalize();
         h.dir.copy(h.local).applyQuaternion(this.ctx.camera.quaternion);
+      }
+      // Vision-Pro / Quest Palm-Up Quick Menu: hold open palm upright & steady for 0.45 s to toggle menu.
+      if (h.active && h.pose === 'OPEN_PALM' && h.pts && h.pts[9][1] < h.pts[0][1] - 0.06
+        && h.palm > 0.12 && Math.hypot(h.vx, h.vy) < 0.28 && !this.ctx.gaze.drag) {
+        h.palmHold = (h.palmHold || 0) + dt;
+        if (h.palmHold >= 0.45 && now > (this.palmCooldownUntil || 0)) {
+          h.palmHold = 0;
+          this.palmCooldownUntil = now + 1600;
+          if (this.ctx.onPalmMenu) this.ctx.onPalmMenu(h);
+        }
+      } else {
+        h.palmHold = 0;
       }
       this.updatePinchBridge(this.bridges[h.slot], h);
       this.updateSkeleton(this.skeletons[h.slot], h, dt, immersion);

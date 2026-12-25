@@ -3,16 +3,24 @@ package com.vrx.arcorebridge
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.net.wifi.WifiManager
 import android.opengl.GLSurfaceView
+import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import org.json.JSONObject
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
@@ -54,6 +62,36 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var userCameraEnabled = true
     @Volatile private var userHandsEnabled = true
+    @Volatile private var planeFindingEnabled = false
+    private val pendingPoseJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    private val pendingHandsJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    private val jsFlushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val telemetryHandler = Handler(Looper.getMainLooper())
+    private val telemetryRunnable = object : Runnable {
+        override fun run() {
+            pushDeviceTelemetry()
+            telemetryHandler.postDelayed(this, 3000L)
+        }
+    }
+
+    private fun scheduleJsFlush() {
+        if (jsFlushScheduled.compareAndSet(false, true)) {
+            webView.post {
+                jsFlushScheduled.set(false)
+                val pose = pendingPoseJs.getAndSet(null)
+                val hands = pendingHandsJs.getAndSet(null)
+                val combined = when {
+                    pose != null && hands != null -> pose + hands
+                    pose != null -> pose
+                    hands != null -> hands
+                    else -> null
+                }
+                if (combined != null) {
+                    webView.evaluateJavascript(combined, null)
+                }
+            }
+        }
+    }
 
     private val defaultUrl: String
         get() = "http" + "://127.0.0.1:8080/?arcore=1"
@@ -116,6 +154,55 @@ class MainActivity : AppCompatActivity() {
             renderer.cameraScale = scale.coerceIn(0.3f, 1.5f)
             renderer.eyeWFrac = eyeWidthFraction.coerceIn(0.2f, 0.5f)
         }
+
+        @JavascriptInterface
+        fun setPlaneFinding(enabled: Boolean) {
+            runOnUiThread {
+                planeFindingEnabled = enabled
+                try {
+                    session?.let { s ->
+                        s.configure(Config(s).apply {
+                            focusMode = Config.FocusMode.AUTO
+                            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                            planeFindingMode = if (enabled) {
+                                Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                            } else {
+                                Config.PlaneFindingMode.DISABLED
+                            }
+                        })
+                    }
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun hitTestPin() {
+            renderer.pinRequested = true
+        }
+
+        @JavascriptInterface
+        fun clearPin(id: Int) {
+            renderer.clearPin(id)
+        }
+
+        @JavascriptInterface
+        fun clearAllPins() {
+            renderer.clearAllPins()
+        }
+
+        @JavascriptInterface
+        fun captureFrame(): String {
+            return handTracker.captureJpegDataUrl()
+        }
+
+        @JavascriptInterface
+        fun openNotificationSettings() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Throwable) {}
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -128,14 +215,26 @@ class MainActivity : AppCompatActivity() {
 
         handTracker = NativeHandTracker(
             context = this,
-            onHandsJs = { js -> webView.post { webView.evaluateJavascript(js, null) } },
+            onHandsJs = { js ->
+                pendingHandsJs.set(js)
+                scheduleJsFlush()
+            },
             onError = { msg -> runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } }
         )
 
         // 1. Native ARCore stereo passthrough layer (bottom)
-        renderer = StereoPassthroughRenderer(this, { session }, handTracker) { js ->
-            webView.post { webView.evaluateJavascript(js, null) }
-        }
+        renderer = StereoPassthroughRenderer(
+            activity = this,
+            getSession = { session },
+            handTracker = handTracker,
+            onPose = { js ->
+                pendingPoseJs.set(js)
+                scheduleJsFlush()
+            },
+            onPinResult = { js ->
+                webView.post { webView.evaluateJavascript(js, null) }
+            }
+        )
         glView = GLSurfaceView(this).apply {
             preserveEGLContextOnPause = true
             setEGLContextClientVersion(2)
@@ -290,9 +389,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun pushDeviceTelemetry() {
+        try {
+            val batIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = batIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val batPct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+            val status = batIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            val tempTenths = batIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+            val tempC = tempTenths / 10.0f
+
+            var wifiBars = -1
+            var wifiMbps = 0
+            try {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val info = wm?.connectionInfo
+                if (info != null && info.networkId != -1) {
+                    wifiBars = WifiManager.calculateSignalLevel(info.rssi, 5)
+                    wifiMbps = info.linkSpeed.coerceAtLeast(0)
+                }
+            } catch (_: Throwable) {}
+
+            val js = "window.__arcoreDeviceInfo&&window.__arcoreDeviceInfo($batPct,$charging,$tempC,$wifiBars,$wifiMbps,${VRXNotificationService.isConnected});"
+            webView.evaluateJavascript(js, null)
+        } catch (_: Throwable) {}
+    }
+
     override fun onResume() {
         super.onResume()
         hideSystemUi()
+        VRXNotificationService.onNotification = { app, title, text ->
+            val js = "window.__arcoreNotification&&window.__arcoreNotification(${JSONObject.quote(app)},${JSONObject.quote(title)},${JSONObject.quote(text)});"
+            webView.post { webView.evaluateJavascript(js, null) }
+        }
+        telemetryHandler.removeCallbacks(telemetryRunnable)
+        telemetryHandler.postDelayed(telemetryRunnable, 1500L)
         if (!userCameraEnabled) {
             glView.visibility = View.INVISIBLE
             return
@@ -307,11 +440,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        telemetryHandler.removeCallbacks(telemetryRunnable)
+        VRXNotificationService.onNotification = null
         glView.onPause()
         session?.pause()
     }
 
     override fun onDestroy() {
+        telemetryHandler.removeCallbacks(telemetryRunnable)
+        VRXNotificationService.onNotification = null
+        renderer.clearAllPins()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         handTracker.close()
