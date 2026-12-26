@@ -59,6 +59,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
     private lateinit var emptyPrompt: LinearLayout
     private lateinit var titleText: TextView
     private lateinit var modeBtn: Button
+    private lateinit var curveBtn: Button
     private lateinit var sizeText: TextView
     private lateinit var playPauseBtn: Button
     private lateinit var seekBar: SeekBar
@@ -73,6 +74,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
     private var pendingSeekMs = 0
 
     private var stereoMode = MODE_SBS
+    private var curvePreset = 1 // 0 = Flat, 1 = VR Curve (42-45mm lenses), 2 = Deep IMAX
     private var screenScale = 0.94f
     private var ipdShift = 0.0f
 
@@ -106,6 +108,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
         applyImmersiveFullscreen()
 
         stereoMode = prefs.getInt("mode", MODE_SBS)
+        curvePreset = prefs.getInt("curve", 1).coerceIn(0, 2)
         screenScale = prefs.getFloat("scale", 0.94f).coerceIn(0.65f, 1.15f)
         ipdShift = prefs.getFloat("ipd", 0.0f).coerceIn(-0.08f, 0.08f)
 
@@ -130,6 +133,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
             }
         ).apply {
             mode = stereoMode
+            curve = curveValue(curvePreset)
             scale = screenScale
             ipd = ipdShift
         }
@@ -213,6 +217,9 @@ class OfflineCinemaActivity : AppCompatActivity() {
         modeBtn = makePillButton(modeLabel(stereoMode), Color.rgb(124, 58, 237)) {
             cycleStereoMode()
         }
+        curveBtn = makePillButton(curveLabel(curvePreset), Color.rgb(13, 148, 136)) {
+            cycleCurveMode()
+        }
         val sizeMinus = makePillButton("Size -", Color.rgb(45, 55, 72)) {
             adjustScale(-0.05f)
         }
@@ -234,6 +241,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
         topBar.addView(titleText)
         topBar.addView(pickBtn)
         topBar.addView(modeBtn)
+        topBar.addView(curveBtn)
         topBar.addView(sizeMinus)
         topBar.addView(sizeText)
         topBar.addView(sizePlus)
@@ -463,6 +471,26 @@ class OfflineCinemaActivity : AppCompatActivity() {
         else -> "2D"
     }
 
+    private fun curveValue(preset: Int): Float = when (preset) {
+        1 -> 0.22f
+        2 -> 0.34f
+        else -> 0.0f
+    }
+
+    private fun curveLabel(preset: Int): String = when (preset) {
+        1 -> "VR Curve"
+        2 -> "IMAX Deep"
+        else -> "Flat"
+    }
+
+    private fun cycleCurveMode() {
+        curvePreset = (curvePreset + 1) % 3
+        renderer.curve = curveValue(curvePreset)
+        curveBtn.text = curveLabel(curvePreset)
+        prefs.edit().putInt("curve", curvePreset).apply()
+        glView.requestRender()
+    }
+
     private fun adjustScale(delta: Float) {
         screenScale = (screenScale + delta).coerceIn(0.65f, 1.15f)
         renderer.scale = screenScale
@@ -648,6 +676,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
     ) : GLSurfaceView.Renderer {
 
         @Volatile var mode: Int = MODE_SBS
+        @Volatile var curve: Float = 0.22f
         @Volatile var scale: Float = 0.94f
         @Volatile var ipd: Float = 0.0f
         @Volatile var videoAspect: Float = 16f / 9f
@@ -663,6 +692,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
         private var aUvLoc = 0
         private var uTexMatrixLoc = 0
         private var uModeLoc = 0
+        private var uCurveLoc = 0
         private var uScaleLoc = 0
         private var uIpdLoc = 0
         private var uVideoAspectLoc = 0
@@ -697,6 +727,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
             uniform samplerExternalOES uTex;
             uniform mat4 uTexMatrix;
             uniform int uMode;
+            uniform float uCurve;
             uniform float uScale;
             uniform float uIpd;
             uniform float uVideoAspect;
@@ -712,6 +743,14 @@ class OfflineCinemaActivity : AppCompatActivity() {
 
                 // IPD centering shift for VR headset lenses
                 eyeUv.x += isRight ? -uIpd : uIpd;
+
+                // VR lens barrel distortion + curved cinema pre-warp (0 = Flat, 0.22 = 42-45mm VR Curve, 0.34 = Deep IMAX)
+                if (uCurve > 0.001) {
+                    vec2 p = (eyeUv - 0.5) * 2.0;
+                    float r2 = dot(p, p);
+                    float warp = 1.0 + uCurve * r2 + (uCurve * 0.28) * r2 * r2;
+                    eyeUv = p * warp * 0.5 + 0.5;
+                }
 
                 // Screen zoom scale
                 vec2 uv = (eyeUv - 0.5) / uScale + 0.5;
@@ -758,6 +797,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
             aUvLoc = GLES20.glGetAttribLocation(program, "aUv")
             uTexMatrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
             uModeLoc = GLES20.glGetUniformLocation(program, "uMode")
+            uCurveLoc = GLES20.glGetUniformLocation(program, "uCurve")
             uScaleLoc = GLES20.glGetUniformLocation(program, "uScale")
             uIpdLoc = GLES20.glGetUniformLocation(program, "uIpd")
             uVideoAspectLoc = GLES20.glGetUniformLocation(program, "uVideoAspect")
@@ -805,6 +845,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
 
             GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, stMatrix, 0)
             GLES20.glUniform1i(uModeLoc, mode)
+            GLES20.glUniform1f(uCurveLoc, curve)
             GLES20.glUniform1f(uScaleLoc, scale)
             GLES20.glUniform1f(uIpdLoc, ipd)
             GLES20.glUniform1f(uVideoAspectLoc, videoAspect)
