@@ -463,6 +463,9 @@ class MainActivity : AppCompatActivity() {
             .setMessage("Enter the VR-X address printed by node server.js (USB port 8080 or Wi-Fi HTTPS port 8443).")
             .setView(input)
             .setPositiveButton("Connect") { _, _ -> loadVrxUrl(input.text.toString()) }
+            .setNeutralButton("Offline 3D Cinema") { _, _ ->
+                startActivity(Intent(this, OfflineCinemaActivity::class.java))
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }

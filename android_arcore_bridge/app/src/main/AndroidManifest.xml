@@ -41,6 +41,19 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".OfflineCinemaActivity"
+            android:label="VR-X 3D Cinema"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:taskAffinity="com.vrx.arcorebridge.cinema"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".VRXNotificationService"
             android:label="VR-X Live Notifications"
