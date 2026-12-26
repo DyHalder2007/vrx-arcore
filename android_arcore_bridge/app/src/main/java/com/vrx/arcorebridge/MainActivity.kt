@@ -181,7 +181,11 @@ class MainActivity : AppCompatActivity() {
                     renderer.resetForResume()
                     try { glView.onPause() } catch (_: Throwable) {}
                     try { session?.pause() } catch (_: Throwable) {}
+                    // Camera OFF: unlock full 90 Hz for buttery 90 FPS VR
+                    lockDisplayRefreshRate(90f)
                 } else {
+                    // Camera ON: cap display cleanly to 60 Hz so passthrough + 6-DOF stays locked at 60 FPS
+                    lockDisplayRefreshRate(60f)
                     renderer.resetForResume()
                     renderer.passthroughEnabled = true
                     if (session == null) {
@@ -330,7 +334,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        lockDisplayRefreshRate(90f)
+        lockDisplayRefreshRate(if (userCameraEnabled) 60f else 90f)
         hideSystemUi()
 
         tts = TextToSpeech(this) { status ->
@@ -591,7 +595,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        lockDisplayRefreshRate(90f)
+        lockDisplayRefreshRate(if (userCameraEnabled) 60f else 90f)
         hideSystemUi()
         VRXNotificationService.onNotification = { app, title, text ->
             val js = "window.__arcoreNotification&&window.__arcoreNotification(${JSONObject.quote(app)},${JSONObject.quote(title)},${JSONObject.quote(text)});"

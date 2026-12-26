@@ -750,11 +750,20 @@ async function setCamera(on) {
       arcoreState.arcoreAlignPending = true;
       arcoreState.arcorePosAlignPending = true;
       arcoreState.waitingFreshPose = true;
+      quality.last = null;
+      quality.good = 0;
     } else {
       arcoreState.gyroYawPending = true;
       arcoreState.arcoreAlignPending = false;
       arcoreState.arcorePosAlignPending = false;
       arcoreState.waitingFreshPose = false;
+      // Camera OFF: restore 100% full native resolution for locked 90 FPS
+      quality.last = null;
+      quality.good = 0;
+      if (quality.pr !== quality.max) {
+        quality.pr = quality.max;
+        if (renderer) renderer.setPixelRatio(quality.max);
+      }
     }
     if (window.VRXNative && typeof window.VRXNative.setCameraActive === 'function') {
       try { window.VRXNative.setCameraActive(cameraEnabled); } catch (_) {}
@@ -861,15 +870,16 @@ let eyeRT = null, distortScene, distortMat;
 // Automatic render resolution: as sharp as the screen allows (iPhones are 3×), lowered a step
 // whenever the frame rate drops, raised again when there's headroom. If a lower resolution
 // doesn't make it faster (e.g. Low Power Mode caps Safari at 30 fps), it goes back up.
-// Full native resolution in ARCore App mode (zero downscaling: GPU renders transparent UI only
-// while native OpenGL ES renders 100% native passthrough at 60-90+ FPS).
+// ARCore App mode: 100% full native resolution when Camera OFF (locked 90 FPS); when Camera ON
+// (capped at 60 Hz), gently trims by 0.10 steps with a high sharpness floor (>=78% native) to hold 60 FPS.
 const _rawDpr = Math.max(window.devicePixelRatio || 2, 1);
 const _maxPr = ARCORE_MODE ? Math.min(_rawDpr, 3.0) : Math.min(_rawDpr, 2.5);
 const _startPr = ARCORE_MODE ? _maxPr : Math.min(_maxPr, 2.0);
+const _stepPr = ARCORE_MODE ? 0.10 : 0.15;
 const quality = {
   targetFps: 60,
   max: _maxPr,
-  min: ARCORE_MODE ? _maxPr : Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
+  min: ARCORE_MODE ? Math.max(1.85, +(_maxPr * 0.78).toFixed(2)) : Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
   pr: _startPr,
   good: 0,
   lockUntil: 0,
@@ -878,17 +888,17 @@ const quality = {
     let next = this.pr;
     if (this.last) {
       if (now - this.last.at > 2000) {
-        if (fps < this.last.fpsBefore + 2) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.lockUntil = now + 25000; }
+        if (fps < this.last.fpsBefore + 2) { next = Math.min(this.max, +(this.pr + _stepPr).toFixed(2)); this.lockUntil = now + 25000; }
         else this.noRaiseUntil = now + 10000;
         this.last = null;
       }
-    } else if (fps < 54 && now > this.lockUntil && this.pr > this.min) {
+    } else if (fps < 55 && now > this.lockUntil && this.pr > this.min) {
       this.last = { fpsBefore: fps, at: now };
-      next = Math.max(this.min, +(this.pr - 0.15).toFixed(2));
+      next = Math.max(this.min, +(this.pr - _stepPr).toFixed(2));
       this.good = 0;
-    } else if (fps >= 57) {
+    } else if (fps >= 58) {
       this.good++;
-      if (this.good >= 2 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.good = 0; }
+      if (this.good >= 2 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + _stepPr).toFixed(2)); this.good = 0; }
     } else {
       this.good = 0;
     }
@@ -1635,7 +1645,7 @@ function loop(now, xrFrame = null) {
     fpsShown = Math.round(fpsFrames / fpsT);
     fpsFrames = 0;
     fpsT = 0;
-    if (!isWebXR && now - enteredAt > 4000 && document.visibilityState === 'visible') quality.step(fpsShown, now);
+    if (!isWebXR && !(ARCORE_MODE && !cameraEnabled) && now - enteredAt > 4000 && document.visibilityState === 'visible') quality.step(fpsShown, now);
     if (els.fpsMeter) {
       const xrRes = isWebXR && webxr.xrTarget ? `${Math.max(webxr.xrTarget.width, webxr.xrTarget.height)}×${Math.min(webxr.xrTarget.width, webxr.xrTarget.height)}` : '';
       els.fpsMeter.textContent = isWebXR ? `${fpsShown} FPS · ARCore ${xrRes}` : `${fpsShown} FPS · ${Math.round(quality.pr * 100) / 100}×`;
