@@ -253,6 +253,7 @@ function handleSignal(req, res, url) {
       if (role === 'desktop' && p.role === 'phone') { push(p.res, { type: 'desktop-join', from: id }); push(res, { type: 'phone-join', from: pid }); }
       if (role === 'phone' && p.role === 'viewer') { push(res, { type: 'viewer-join', from: pid }); push(p.res, { type: 'phone-join', from: id }); }
       if (role === 'phone' && p.role === 'desktop') { push(res, { type: 'desktop-join', from: pid }); push(p.res, { type: 'phone-join', from: id }); }
+
     }
     console.log(`  [live] ${role} connected (${[...peers.values()].filter((p) => p.role === 'viewer').length} viewer(s))`);
     const hb = setInterval(() => res.write(': hb\n\n'), 15000);
@@ -442,6 +443,7 @@ function handleHands(req, res, url) {
     return;
   }
   if (req.method === 'POST' && url.pathname === '/hands/frame') {
+    if (req.socket) req.socket.setNoDelay(true);
     const chunks = [];
     let size = 0;
     req.on('data', (c) => {
@@ -462,13 +464,15 @@ function handleHands(req, res, url) {
           handOffloadAlive = true;
           handOffloadCheckedAt = Date.now();
           const trimmed = out.trim();
-          if (trimmed && trimmed[0] === '[' && handClients.size) {
-            const payload = `data: ${trimmed}\n\n`;
+          const body = (trimmed && trimmed[0] === '[') ? trimmed : '[]';
+          if (handClients.size) {
+            const payload = `data: ${body}\n\n`;
             for (const c of handClients) c.write(payload);
           }
-          res.writeHead(204).end();
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(body);
         });
       });
+      fwd.on('socket', (sock) => sock.setNoDelay(true));
       fwd.on('error', () => { handOffloadAlive = false; res.writeHead(503).end(); });
       fwd.on('timeout', () => { fwd.destroy(); res.writeHead(504).end(); });
       fwd.end(jpeg);

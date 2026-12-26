@@ -4,6 +4,9 @@ import * as THREE from 'three';
 import { Gaze, Toast, Sound, D2R, clamp, damp, TEX, updateAllPanelCurves, getManagedPanels, restorePanelLayout, clearSavedLayouts } from './js/ui.js';
 import { Hands } from './js/hands.js';
 import { Tracker } from './js/tracker.js';
+import { Web6DOF } from './js/web6dof.js';
+import { WebXRARCore, checkWebXRSupport } from './js/webxr-arcore.js';
+import { createRestartScreen } from './js/restart-screen.js';
 import { Environments, ENVIRONMENTS } from './js/environments.js';
 import { createHome, createDock, createDiagnosticsPill } from './js/home.js';
 import { createShowroom } from './js/apps/showroom.js';
@@ -67,6 +70,10 @@ const arcoreState = {
   cameraOff: false,
   lastScale: -1,
   lastEyeFrac: -1,
+  lastWallActive: false,
+  wallPos: new THREE.Vector3(),
+  wallNorm: new THREE.Vector3(),
+  wallTime: 0,
 };
 window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
   arcoreState.active = true;
@@ -95,6 +102,11 @@ window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
     arcoreState.originSet = true;
   }
   arcoreState.hasPose = true;
+};
+window.__arcoreWallHit = (px, py, pz, nx, ny, nz) => {
+  arcoreState.wallPos.set(px, py, pz);
+  arcoreState.wallNorm.set(nx, ny, nz).normalize();
+  arcoreState.wallTime = performance.now();
 };
 window.__arcoreHands = (dets) => {
   if (hands) hands.feedNative(dets);
@@ -147,7 +159,7 @@ let threeReady = false;
 // fovAdj: fine-tunes how well virtual things stay locked to the room (%).
 // follow: windows come with you when you turn your head (off = they stay where you put them).
 // hands: point and pinch with your hand instead of your head.
-const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: true, maxHands: 2, tracker: true, pcAudio: false, jarvisWake: true, lowLightBoost: false, autoRestore: false, travelMode: false };
+const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: true, maxHands: 2, tracker: true, web6dof: true, pcAudio: false, jarvisWake: true, lowLightBoost: false, autoRestore: false, travelMode: false };
 const SETTINGS_KEY = 'neoview.settings.v2';
 const settings = loadSettings();
 const CAM_FOV = { ultra: 104, main: 66 }; // horizontal FOV of each iPhone camera (4:3)
@@ -166,6 +178,8 @@ const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(set
 if (settings.wakeV !== 3) { settings.jarvisWake = true; settings.wakeV = 3; saveSettings(); }
 // v2 worlds: real 360° places arrived; start in the forest once (your later picks are kept).
 if (settings.envV !== 2) { settings.env = 'forest'; settings.envV = 2; saveSettings(); }
+// v1 steady panels: ensure Follow mode starts OFF so windows stay fully world-locked.
+if (settings.steadyV !== 1) { settings.follow = false; settings.steadyV = 1; saveSettings(); }
 const sizeKey = () => (((running && !ARCORE_MODE) ? activeCam : settings.cam) === 'ultra' ? 'sizeUltra' : 'sizeMain');
 
 const sliders = {
@@ -204,7 +218,10 @@ syncSettingsUI();
 const settingsHome = $('settingsHome');
 const settingsPanel = $('settingsPanel');
 const vrSettings = $('vrSettings');
-for (const el of [$('gear'), vrSettings]) el.addEventListener('pointerdown', (e) => e.stopPropagation());
+for (const el of [$('gear'), vrSettings]) {
+  el.addEventListener('pointerdown', (e) => e.stopPropagation());
+  el.addEventListener('beforexrselect', (e) => e.preventDefault());
+}
 $('gear').addEventListener('click', () => {
   $('vrSlot').appendChild(settingsPanel);
   syncSettingsUI();
@@ -299,6 +316,8 @@ function setStatus(msg, isError = false) {
 // Start / exit
 // ---------------------------------------------------------------------------
 const sound = new Sound();
+let webxrSupported = false;
+checkWebXRSupport().then((ok) => { webxrSupported = ok; });
 els.startBtn.addEventListener('click', start);
 
 async function start() {
@@ -318,33 +337,68 @@ async function start() {
   if (cinemaVideo) cinemaVideo.play().then(() => cinemaVideo.pause()).catch(() => {});
 
   els.startBtn.disabled = true;
-  setStatus('Asking for permissions…');
-  tryFullscreen();
+  setStatus('Starting ARCore 6-DOF…');
 
+  let usedWebXR = false;
+  let webxrErr = '';
   let motion = 'granted';
-  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-    try { motion = await DeviceOrientationEvent.requestPermission(); } catch (_) { motion = 'denied'; }
-  }
 
   if (!ARCORE_MODE) {
-    try {
-      await openCamera();
-    } catch (err) {
-      els.startBtn.disabled = false;
-      setStatus(cameraError(err), true);
-      return;
+    // CRITICAL: Launch WebXR ARCore BEFORE tryFullscreen() or any other await so Android Chrome
+    // preserves the user tap gesture for navigator.xr.requestSession('immersive-ar').
+    if (webxrSupported && settings.web6dof !== false) {
+      try {
+        if (!threeReady) initThree();
+        if (!webxr) webxr = new WebXRARCore();
+        await webxr.start(renderer, {
+          overlayRoot: $('vrOverlay'),
+          onFrame: (time, frame) => { if (running) loop(time, frame); },
+          onSelect: () => { if (running && gaze && !vrSettings.classList.contains('on')) gaze.select(); },
+          onEnd: () => { if (running) exitVR(); },
+        });
+        usedWebXR = true;
+        cameraEnabled = true;
+      } catch (err) {
+        usedWebXR = false;
+        webxrErr = (err && (err.message || err.name)) || 'ARCore session declined';
+      }
+    }
+    if (!usedWebXR) {
+      setStatus('Asking for permissions…');
+      tryFullscreen();
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try { motion = await DeviceOrientationEvent.requestPermission(); } catch (_) { motion = 'denied'; }
+      }
+      if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+        try { await DeviceMotionEvent.requestPermission(); } catch (_) {}
+      }
+      try {
+        await openCamera();
+      } catch (err) {
+        els.startBtn.disabled = false;
+        setStatus(cameraError(err), true);
+        return;
+      }
     }
   } else {
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
     if (els.vr) els.vr.style.background = 'transparent';
     if (els.canvas) els.canvas.style.background = 'transparent';
-    cameraEnabled = false;
+    cameraEnabled = true;
+    arcoreState.cameraOff = false;
   }
 
   els.startBtn.disabled = false;
-  setStatus(ARCORE_MODE ? 'ARCore 6-DOF active.' : (motion === 'granted' ? 'Ready.' : 'Motion access was denied, so head tracking is off. Reload to try again.'));
+  setStatus(ARCORE_MODE ? 'ARCore 6-DOF active.' : usedWebXR ? 'ARCore 6-DOF Room-Lock active.' : (motion === 'granted' ? 'Ready.' : 'Motion access was denied, so head tracking is off. Reload to try again.'));
   enterVR();
+  if (ctx) {
+    if (usedWebXR) {
+      ctx.toast('ARCore Room-Lock 6-DOF ON — panels stick where released & snap to walls', 4200);
+    } else if (webxrErr) {
+      ctx.toast(`ARCore WebXR off (${webxrErr}) — camera fallback`, 4500);
+    }
+  }
 }
 
 const VIDEO_QUALITY = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } };
@@ -452,7 +506,7 @@ function enterVR() {
   lastTime = performance.now();
   enteredAt = lastTime;
   running = true;
-  renderer.setAnimationLoop(loop);
+  if (!(webxr && webxr.active)) renderer.setAnimationLoop(loop);
   cast.start();
   hands.setEnabled(settings.hands);
   if (ARCORE_MODE && window.VRXNative) {
@@ -477,11 +531,18 @@ function exitVR() {
   running = false;
   closeVrSettings();
   renderer.setAnimationLoop(null);
+  if (webxr && webxr.active) webxr.end();
   if (apps.music) apps.music.stop();
   // close every app (PC Screen also hangs up its video link), Home, and any drag
   for (const [id, app] of Object.entries(apps)) if (id !== 'jarvis' && app && app.isOpen) { try { app.close(); } catch (_) { /* keep going */ } }
   if (ctx.home.isOpen) ctx.home.close();
   if (gaze.drag) gaze.endDrag();
+  if (ARCORE_MODE && arcoreState.lastWallActive) {
+    arcoreState.lastWallActive = false;
+    if (window.VRXNative && typeof window.VRXNative.setWallSnapActive === 'function') {
+      try { window.VRXNative.setWallSnapActive(false); } catch (_) {}
+    }
+  }
   cast.stop();
   hands.setEnabled(false);
   tracker.setEnabled(false);
@@ -522,6 +583,7 @@ let dragYaw = 0;   // mouse / keyboard look for testing on a computer
 let dragPitch = 0;
 
 const _gyroQ = new THREE.Quaternion();
+let _gyroInit = false;
 function updateHead() {
   if (ARCORE_MODE && arcoreState.hasPose && !arcoreState.cameraOff && !arcoreState.waitingFreshPose) {
     if (!settings.travelMode) {
@@ -543,8 +605,14 @@ function updateHead() {
       }
       camera.quaternion.copy(arcoreState.gyroYawQuat).multiply(_gyroQ);
       camera.position.copy(arcoreState.savedPos);
-    } else {
+    } else if (!_gyroInit) {
       camera.quaternion.copy(_gyroQ);
+      _gyroInit = true;
+    } else {
+      // Adaptive micro-jitter filter: silky steady when still, zero-lag instant when turning head
+      const ang = camera.quaternion.angleTo(_gyroQ);
+      if (ang > 0.012) camera.quaternion.copy(_gyroQ);
+      else camera.quaternion.slerp(_gyroQ, ang < 0.0025 ? 0.35 : 0.72);
     }
   } else if (!(ARCORE_MODE && (arcoreState.cameraOff || arcoreState.waitingFreshPose))) {
     _euler.set(dragPitch, dragYaw, 0, 'YXZ');
@@ -553,14 +621,15 @@ function updateHead() {
 }
 
 const _fw = new THREE.Vector3();
+const _hd = new THREE.Vector3();
 const _iq = new THREE.Quaternion();
 function headForward() { return _fw.set(0, 0, -1).applyQuaternion(camera.quaternion); }
-// Horizontal look direction in the world group's own coordinates.
+// Horizontal look direction in the world group's own coordinates (zero allocation).
 function headingDir() {
-  const d = headForward().clone().applyQuaternion(_iq.copy(world.quaternion).invert());
-  d.y = 0;
-  if (d.lengthSq() < 1e-4) d.set(0, 0, -1);
-  return d.normalize();
+  _hd.copy(headForward()).applyQuaternion(_iq.copy(world.quaternion).invert());
+  _hd.y = 0;
+  if (_hd.lengthSq() < 1e-4) _hd.set(0, 0, -1);
+  return _hd.normalize();
 }
 function headPitch() { return Math.asin(clamp(headForward().y, -1, 1)); }
 
@@ -574,6 +643,12 @@ function recenter() {
     arcoreState.posOffset.set(0, 0, 0);
     arcoreState.savedPos.set(0, 0, 0);
     arcoreState.originSet = true;
+  } else if (webxr && webxr.active) {
+    webxr.resetOrigin();
+    if (camera) camera.position.set(0, 0, 0);
+  } else {
+    if (web6dof) web6dof.reset();
+    if (camera) camera.position.set(0, 0, 0);
   }
   const dir = headForward();
   if (Math.hypot(dir.x, dir.z) < 0.15) return; // looking straight up/down: no clear heading
@@ -587,10 +662,10 @@ const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 let settleT = 0;
 const _prevHead = new THREE.Vector3(0, 0, -1);
 function updateFollow(dt) {
+  if (!settings.follow || gaze.drag) return;
   const f = headForward();
   const speed = f.angleTo(_prevHead) / Math.max(dt, 1e-3);
   _prevHead.copy(f);
-  if (!settings.follow || gaze.drag) return;
   if (Math.hypot(f.x, f.z) < 0.2) return;
   const diff = wrapAngle(Math.atan2(-f.x, -f.z) - world.rotation.y);
   const L = 0.42;
@@ -696,12 +771,17 @@ async function setCamera(on) {
     stopStream();
     els.video.pause();
     els.video.srcObject = null;
+    if (hands) {
+      hands.inflight = false;
+      for (const h of hands.list) hands.lose(h);
+    }
     if (ctx) ctx.toast('📷 Camera OFF (extra FPS & battery)', 2000);
     return;
   }
   try {
     await openCamera();
-    if (videoTex) videoTex.needsUpdate = true;
+    if (hands) hands.lastVideoTime = -1;
+    if (videoTex && els.video.readyState >= 2) videoTex.needsUpdate = true;
     if (ctx) ctx.toast('📷 Camera ON', 1800);
   } catch (_) {
     cameraEnabled = false;
@@ -775,21 +855,21 @@ window.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------------------
 // Three.js: renderer, passthrough + portal, environments, stereo
 // ---------------------------------------------------------------------------
-let renderer, scene, camera, stereo, world, gaze, toast, env, ctx, cast, hands, tracker;
+let renderer, scene, camera, stereo, world, gaze, toast, env, ctx, cast, hands, tracker, web6dof, webxr, restartScreen;
 let eyeRT = null, distortScene, distortMat;
 
 // Automatic render resolution: as sharp as the screen allows (iPhones are 3×), lowered a step
 // whenever the frame rate drops, raised again when there's headroom. If a lower resolution
 // doesn't make it faster (e.g. Low Power Mode caps Safari at 30 fps), it goes back up.
-// High-resolution locked 60 FPS auto-scaler: starts crisp at 2.0x (up to 2.5x native),
-// trims slightly only if FPS dips below 54 so the display stays locked at a rock-solid 60 FPS.
+// Full native resolution in ARCore App mode (zero downscaling: GPU renders transparent UI only
+// while native OpenGL ES renders 100% native passthrough at 60-90+ FPS).
 const _rawDpr = Math.max(window.devicePixelRatio || 2, 1);
-const _maxPr = Math.min(_rawDpr, 2.5);
-const _startPr = Math.min(_maxPr, 2.0);
+const _maxPr = ARCORE_MODE ? Math.min(_rawDpr, 3.0) : Math.min(_rawDpr, 2.5);
+const _startPr = ARCORE_MODE ? _maxPr : Math.min(_maxPr, 2.0);
 const quality = {
   targetFps: 60,
   max: _maxPr,
-  min: Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
+  min: ARCORE_MODE ? _maxPr : Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
   pr: _startPr,
   good: 0,
   lockUntil: 0,
@@ -823,6 +903,7 @@ const stereoEye = { value: 0 };
 const APP_FACTORIES = {
   environments: createEnvironmentsApp,
   display: createDisplayApp,
+  settings: createDisplayApp,
   calibrate: createCalibrateWizard,
   widgets: createWidgets,
   music: createMusic,
@@ -962,18 +1043,19 @@ function initThree() {
       transparent: true, depthTest: false, depthWrite: false,
       uniforms: {
         uMap: { value: videoTex }, uRepeat: { value: new THREE.Vector2(1, 1) }, uOffset: { value: new THREE.Vector2() },
-        uInvProj: { value: new THREE.Matrix4() }, uCamRot: { value: new THREE.Matrix3() },
+        uRot: { value: 0 }, uInvProj: { value: new THREE.Matrix4() }, uCamRot: { value: new THREE.Matrix3() },
         uPortal: { value: new THREE.Vector3(0, 0, -1) }, uRadius: { value: -1 },
       },
       vertexShader: /* glsl */`
         varying vec2 vUv; varying vec2 vNdc;
         void main(){ vUv = uv; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); vNdc = p.xy / p.w; gl_Position = p; }`,
       fragmentShader: /* glsl */`
-        uniform sampler2D uMap; uniform vec2 uRepeat, uOffset; uniform mat4 uInvProj; uniform mat3 uCamRot;
+        uniform sampler2D uMap; uniform vec2 uRepeat, uOffset; uniform float uRot; uniform mat4 uInvProj; uniform mat3 uCamRot;
         uniform vec3 uPortal; uniform float uRadius;
         varying vec2 vUv; varying vec2 vNdc;
         void main(){
-          vec3 col = texture2D(uMap, vUv * uRepeat + uOffset).rgb;
+          vec2 ruv = uRot > 0.5 ? vec2(1.0 - vUv.y, vUv.x) : (uRot < -0.5 ? vec2(vUv.y, 1.0 - vUv.x) : vUv);
+          vec3 col = texture2D(uMap, ruv * uRepeat + uOffset).rgb;
           float e = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
           float edge = smoothstep(0.0, 0.05, e);
           if (uRadius < 0.0) { gl_FragColor = vec4(col * edge, 1.0); return; }
@@ -988,25 +1070,35 @@ function initThree() {
         }`,
     }));
     bgScene.add(bgMesh);
+
+    // ARCore Depth API Z-buffer occlusion prepass (WebGL2 gl_FragDepth): lets real hands & walls hide virtual panels.
   }
 
   overlayScene = new THREE.Scene();
   overlayMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthTest: false, depthWrite: false });
   overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), overlayMat));
 
-  // 45 mm biconvex lens Brown-Conrady radial barrel distortion + lightweight Contrast-Adaptive Sharpening (CAS).
+  // 45 mm biconvex lens Brown-Conrady radial barrel distortion (+ direct portrait rotation & optional CAS).
   distortScene = new THREE.Scene();
   distortMat = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false,
-    uniforms: { uMap: { value: null }, uK1: { value: 0.22 }, uK2: { value: 0.1 }, uTexel: { value: new THREE.Vector2(1 / 1000, 1 / 1000) } },
+    uniforms: {
+      uMap: { value: null },
+      uK1: { value: 0.22 },
+      uK2: { value: 0.1 },
+      uRot: { value: 0 },
+      uSharpen: { value: 1 },
+      uTexel: { value: new THREE.Vector2(1 / 1000, 1 / 1000) },
+    },
     vertexShader: /* glsl */`
       varying vec2 vUv;
       void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
     fragmentShader: /* glsl */`
-      uniform sampler2D uMap; uniform float uK1; uniform float uK2; uniform vec2 uTexel;
+      uniform sampler2D uMap; uniform float uK1; uniform float uK2; uniform float uRot; uniform float uSharpen; uniform vec2 uTexel;
       varying vec2 vUv;
       void main() {
-        vec2 p = vUv * 2.0 - 1.0;
+        vec2 ruv = uRot > 0.5 ? vec2(1.0 - vUv.y, vUv.x) : (uRot < -0.5 ? vec2(vUv.y, 1.0 - vUv.x) : vUv);
+        vec2 p = ruv * 2.0 - 1.0;
         float r2 = dot(p, p);
         float factor = 1.0 + uK1 * r2 + uK2 * r2 * r2;
         vec2 uv = (p * factor) * 0.5 + 0.5;
@@ -1016,7 +1108,7 @@ function initThree() {
         }
         vec4 c = texture2D(uMap, uv);
         vec3 col = c.rgb;
-        if (c.a > 0.15) {
+        if (uSharpen > 0.5 && c.a > 0.15) {
           vec3 n = texture2D(uMap, uv + vec2(0.0, uTexel.y)).rgb;
           vec3 s = texture2D(uMap, uv - vec2(0.0, uTexel.y)).rgb;
           vec3 e = texture2D(uMap, uv + vec2(uTexel.x, 0.0)).rgb;
@@ -1051,7 +1143,6 @@ function initThree() {
   gaze = new Gaze(camera, sound);
   gaze.snapGrid = settings.snapGrid !== false;
   gaze.gazePinchMode = !!settings.gazePinch;
-  gaze.onResizeStart = () => { if (ctx) ctx.toast('↔ Two-Hand Resize', 1200); };
   toast = new Toast(camera);
   hands = new Hands({
     camera, gaze,
@@ -1067,6 +1158,32 @@ function initThree() {
   gaze.hand = hands;
   tracker = new Tracker({ scene, camera, gaze, toast: (m, ms) => (ctx ? ctx.toast(m, ms) : toast.show(m, ms)) });
   gaze.tracker = tracker;
+  gaze.getWallSnap = () => {
+    if (webxr && webxr.active) return webxr.getWallSnap(camera, world);
+    if (ARCORE_MODE && arcoreState.originSet && performance.now() - arcoreState.wallTime <= 450) {
+      const wp = arcoreState.wallPos.clone().sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
+      const n = arcoreState.wallNorm.clone().applyQuaternion(arcoreState.arcoreYawQuat);
+      if (Math.abs(n.y) < 0.45) {
+        const dist = camera.position.distanceTo(wp);
+        if (dist >= 0.55 && dist <= 4.5) {
+          const toCam = camera.position.clone().sub(wp);
+          if (n.dot(toCam) < 0) n.negate();
+          n.y = 0;
+          if (n.lengthSq() >= 1e-4) {
+            n.normalize();
+            const snapWorld = wp.addScaledVector(n, 0.04);
+            const localPos = world.worldToLocal(snapWorld);
+            const localYaw = Math.atan2(n.x, n.z) - world.rotation.y;
+            return { pos: localPos, yaw: localYaw };
+          }
+        }
+      }
+    }
+    return null;
+  };
+  gaze.onWallStick = () => { if (ctx) ctx.toast('Panel stuck to wall', 1800); };
+  web6dof = new Web6DOF(els.video);
+  web6dof.setEnabled(settings.web6dof !== false);
 
   ctx = {
     renderer, scene, camera, world, gaze, sound, settings, saveSettings, sizeKey, apps,
@@ -1098,8 +1215,9 @@ function initThree() {
       if (ctx.minimized.some((m) => m.owner === owner)) return;
       const LABELS = {
         desktop: ['PC Screen', 'desktop'], cinema: ['Cinema', 'cinema'], music: ['Music', 'music'],
-        widgets: ['Widget', 'widgets'], display: ['Display', 'display'], environments: ['Worlds', 'environments'],
-        planets: ['Planets', 'planets'], keyboard: ['Keyboard', 'keyboard'], youtube: ['YouTube', 'youtube'],
+        widgets: ['Widget', 'widgets'], display: ['Settings', 'settings'], settings: ['Settings', 'settings'],
+        environments: ['Worlds', 'environments'], planets: ['Planets', 'planets'],
+        keyboard: ['Keyboard', 'keyboard'], youtube: ['YouTube', 'youtube'],
       };
       let id = 'panel', name = 'Panel', icon = 'desktop';
       for (const [appId, app] of Object.entries(apps)) {
@@ -1327,10 +1445,35 @@ function initThree() {
       settings.maxHands = count;
       saveSettings();
       if (hands && typeof hands.setMaxHands === 'function') hands.setMaxHands(count);
-      ctx.toast(count === 1 ? '⚡ 1-Hand Fast Mode ON (2× faster tracking)' : '🙌 2-Hand Mode ON (supports 2-hand resize)', 2000);
+      ctx.toast(count === 1 ? '⚡ 1-Hand Fast Mode ON (2× faster tracking)' : '🙌 2-Hand Mode ON', 2000);
     },
     focusDimOn: () => focusDimOn,
     stereoEye,
+    web6dofOn: () => (ARCORE_MODE ? !settings.travelMode : (settings.web6dof !== false && !settings.travelMode)),
+    setWeb6dof: (on) => {
+      settings.web6dof = !!on;
+      saveSettings();
+      if (web6dof) web6dof.setEnabled(!!on);
+      if (!on && !ARCORE_MODE && camera) camera.position.set(0, 0, 0);
+      ctx.toast(on ? '🧭 Website 6-DOF Tracking ON (Visual-Inertial)' : '🧭 6-DOF OFF (3-DOF rotation only)', 2200);
+    },
+
+    restartOS: () => {
+      if (!restartScreen || restartScreen.isActive) return;
+      saveSettings();
+      if (settings.autoRestore) saveLastWorkspace(ctx);
+      for (const id in apps) {
+        try { if (apps[id] && apps[id].isOpen) apps[id].close(); } catch (_) {}
+      }
+      if (ctx.home && ctx.home.isOpen) ctx.home.close();
+      if (ctx.jarvis && ctx.jarvis.isOpen) ctx.jarvis.close();
+      restartScreen.start(() => {
+        try { sessionStorage.setItem('vrx_auto_boot', '1'); } catch (_) {}
+        if (webxr && webxr.active) webxr.end();
+        if (stream) { try { stream.getTracks().forEach((tr) => tr.stop()); } catch (_) {} }
+        location.reload();
+      });
+    },
     travelModeOn: () => !!settings.travelMode,
     setTravelMode: (on) => {
       settings.travelMode = !!on;
@@ -1338,6 +1481,10 @@ function initThree() {
       if (!on && ARCORE_MODE && arcoreState.hasPose) {
         arcoreState.originPos.copy(arcoreState.rawPos);
         arcoreState.posOffset.copy(camera.position);
+      }
+      if (!ARCORE_MODE && web6dof) {
+        web6dof.reset();
+        if (on && camera) camera.position.set(0, 0, 0);
       }
       ctx.toast(on ? '✈️ Travel Mode ON (3-DOF vehicle stabilized)' : '✈️ Travel Mode OFF (6-DOF room tracking)', 2200);
     },
@@ -1394,7 +1541,7 @@ function initThree() {
       fps: fpsShown,
       render: `${Math.round(quality.pr * 100) / 100}× · ${renderer.domElement.width}×${renderer.domElement.height}`,
       hands: tracker.active ? `6DoF (${tracker.mode})` : !settings.hands ? 'Off' : hands.status === 'ready' ? (hands.active ? `${hands.count} ${hands.count === 1 ? 'Hand' : 'Hands'} (${hands.delegate})` : `Ready · 2-Hand (${hands.delegate})`) : hands.status,
-      camera: ARCORE_MODE ? (cameraEnabled ? 'ARCore 6-DOF' : 'Off (6-DOF active)') : (!cameraEnabled ? 'Off' : `${activeCam === 'ultra' ? 'Ultra-wide' : 'Main'} ${els.video.videoWidth}×${els.video.videoHeight}`),
+      camera: ARCORE_MODE ? (cameraEnabled ? 'ARCore 6-DOF' : 'Off (6-DOF active)') : (webxr && webxr.active ? (webxr.hasCameraAccess ? 'WebXR ARCore 6-DOF' : 'ARCore 6-DOF (SLAM)') : (!cameraEnabled ? (web6dof && web6dof.active ? 'Off · IMU 6-DOF' : 'Off') : `${activeCam === 'ultra' ? 'Ultra-wide' : 'Main'} ${els.video.videoWidth}×${els.video.videoHeight}${web6dof && web6dof.enabled && !settings.travelMode ? ' · 6-DOF' : ''}`)),
       world: immersion.target === 0 ? 'Passthrough' : `${env.current ? env.current.name : ''} ${Math.round(immersion.target * 100)}%`,
     }),
   };
@@ -1404,6 +1551,7 @@ function initThree() {
   ctx.home = createHome(ctx);
   ctx.dock = createDock(ctx);
   ctx.diagnostics = createDiagnosticsPill(ctx);
+  restartScreen = createRestartScreen(ctx);
   ctx.liveViewers = () => liveViewers;
   ctx.jarvis = new Jarvis(ctx, els.video);
   cast = new Cast({
@@ -1443,8 +1591,14 @@ const _handCam = { tanHalfV: 0.6, aspect: 1 };
 // Zero-overhead Bluetooth Gamepad / Controller support (visionOS style):
 // A/Cross = Gaze Click & Hold-to-Drag, B/Circle = Home View, Y/Triangle = Recenter, LB/RB = Immersion Dial.
 const _gpPrev = [false, false, false, false, false, false];
+let _gpConnected = false;
+window.addEventListener('gamepadconnected', () => { _gpConnected = true; });
+window.addEventListener('gamepaddisconnected', () => {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : null;
+  _gpConnected = !!(pads && Array.from(pads).some((p) => p && p.connected));
+});
 function pollGamepad() {
-  if (!navigator.getGamepads) return;
+  if (!_gpConnected || !navigator.getGamepads) return;
   const pads = navigator.getGamepads();
   if (!pads) return;
   let gp = null;
@@ -1468,11 +1622,12 @@ function pollGamepad() {
 }
 
 let frameNo = 0;      // counts frames (the transparent sort caches distances per frame)
-function loop(now) {
+function loop(now, xrFrame = null) {
   frameNo++;
-  const dt = Math.min(0.25, (now - lastTime) / 1000);
+  const dt = Math.min(0.25, Math.max(0.001, (now - lastTime) / 1000));
   lastTime = now;
   const t = now / 1000;
+  const isWebXR = !!(xrFrame && webxr && webxr.active);
 
   fpsFrames++;
   fpsT += dt;
@@ -1480,27 +1635,39 @@ function loop(now) {
     fpsShown = Math.round(fpsFrames / fpsT);
     fpsFrames = 0;
     fpsT = 0;
-    if (now - enteredAt > 4000 && document.visibilityState === 'visible') quality.step(fpsShown, now);
+    if (!isWebXR && now - enteredAt > 4000 && document.visibilityState === 'visible') quality.step(fpsShown, now);
     if (els.fpsMeter) {
-      els.fpsMeter.textContent = `${fpsShown} FPS · ${Math.round(quality.pr * 100) / 100}×`;
-      els.fpsMeter.style.color = fpsShown >= 56 ? '#3ee39a' : (fpsShown >= 45 ? '#ffb45a' : '#ff5e6c');
+      const xrRes = isWebXR && webxr.xrTarget ? `${Math.max(webxr.xrTarget.width, webxr.xrTarget.height)}×${Math.min(webxr.xrTarget.width, webxr.xrTarget.height)}` : '';
+      els.fpsMeter.textContent = isWebXR ? `${fpsShown} FPS · ARCore ${xrRes}` : `${fpsShown} FPS · ${Math.round(quality.pr * 100) / 100}×`;
+      els.fpsMeter.style.color = fpsShown >= 56 ? '#3ee39a' : (fpsShown >= 28 && isWebXR ? '#5fd8ff' : (fpsShown >= 45 ? '#ffb45a' : '#ff5e6c'));
     }
   }
 
-  const W = window.innerWidth;
-  const H = window.innerHeight;
-  renderer.getSize(_size);
-  if (_size.x !== W || _size.y !== H) renderer.setSize(W, H, false);
+  let xrInfo = null;
+  let xrOut = null;
+  let W = window.innerWidth;
+  let H = window.innerHeight;
+  const directBarrel = ((settings.barrel || 0) / 100) > 0.001;
+  if (isWebXR) {
+    const needHit = !!(gaze && gaze.drag && gaze.drag.mode === 'move');
+    xrInfo = webxr.updatePose(xrFrame, renderer, camera, !!settings.travelMode, needHit);
+    if (!xrInfo) return;
+    xrOut = webxr.prepareTarget(renderer, xrInfo.W, xrInfo.H, xrInfo.layer, xrInfo.portrait, directBarrel);
+    W = xrOut.drawW;
+    H = xrOut.drawH;
+    els.rotate.classList.remove('on');
+  } else {
+    renderer.getSize(_size);
+    if (_size.x !== W || _size.y !== H) renderer.setSize(W, H, false);
+    const portrait = H > W;
+    els.rotate.classList.toggle('on', portrait);
+    if (lastPortrait === true && !portrait) needRecenter = true;
+    lastPortrait = portrait;
+    if (els.video.paused && els.video.srcObject) els.video.play().catch(() => {});
+    updateHead();
+  }
 
-  const portrait = H > W;
-  els.rotate.classList.toggle('on', portrait);
-  if (lastPortrait === true && !portrait) needRecenter = true;
-  lastPortrait = portrait;
-
-  if (els.video.paused && els.video.srcObject) els.video.play().catch(() => {});
-
-  updateHead();
-  if (needRecenter && (orient.has || performance.now() > 1500)) {
+  if (needRecenter && (isWebXR ? webxr.hasPose : (ARCORE_MODE ? arcoreState.hasPose : (orient.has || performance.now() > 1500)))) {
     recenter();
     needRecenter = false;
   }
@@ -1510,9 +1677,11 @@ function loop(now) {
   if (bootAt && now > bootAt) { bootAt = 0; if (!ctx.home.isOpen) ctx.home.open(); }
 
   // Eye viewports: each picture is centred on a lens, the two centres one lens distance apart.
-  const eyeW = Math.round(Math.min(W / 2, settings.lens * PX_PER_MM));
+  const cssLong = Math.max(window.innerWidth, window.innerHeight) || W;
+  const pxPerMm = isWebXR ? (PX_PER_MM * (W / cssLong)) : PX_PER_MM;
+  const eyeW = Math.round(Math.min(W / 2, settings.lens * pxPerMm));
   const eyeAspect = eyeW / H;
-  if (liveViewers > 0) cast.setLayout({ x: (W / 2 - eyeW) / W, w: eyeW / W });
+  if (liveViewers > 0 && !isWebXR) cast.setLayout({ x: (W / 2 - eyeW) / W, w: eyeW / W });
 
   // Camera picture fills `scale` of each eye, cropped to the eye's shape. The virtual
   // camera's FOV matches it so virtual things stay locked to the room.
@@ -1520,6 +1689,7 @@ function loop(now) {
   let vAspect = eyeAspect;
   let tanHalfV = 0.6;
   let ry = 1;
+  let xrCamRot = 0;
   const bu = bgMesh ? bgMesh.material.uniforms : null;
   if (ARCORE_MODE) {
     if (window.VRXNative && typeof window.VRXNative.setCameraLayout === 'function') {
@@ -1530,15 +1700,47 @@ function loop(now) {
         try { window.VRXNative.setCameraLayout(scale, eyeFrac); } catch (_) {}
       }
     }
+    if (window.VRXNative && typeof window.VRXNative.setWallSnapActive === 'function') {
+      const needWall = !!(gaze && gaze.drag && gaze.drag.mode === 'move');
+      if (needWall !== arcoreState.lastWallActive) {
+        arcoreState.lastWallActive = needWall;
+        try { window.VRXNative.setWallSnapActive(needWall); } catch (_) {}
+      }
+    }
+  } else if (isWebXR) {
+    const rawW = xrInfo.camW || 4;
+    const rawH = xrInfo.camH || 3;
+    const camIsPortrait = rawH > rawW;
+    xrCamRot = camIsPortrait ? xrInfo.landSide : 0;
+    const vw = camIsPortrait ? rawH : rawW;
+    const vh = camIsPortrait ? rawW : rawH;
+    vAspect = vw / vh;
+    let rx = 1;
+    if (vAspect > eyeAspect) rx = eyeAspect / vAspect; else ry = vAspect / eyeAspect;
+    if (bu) {
+      bu.uMap.value = webxr.camTex;
+      bu.uRot.value = xrCamRot;
+      bgMesh.scale.set(scale, scale, 1);
+      bu.uRepeat.value.set(rx, ry);
+      bu.uOffset.value.set((1 - rx) / 2, (1 - ry) / 2);
+    }
+
+    const camFov = CAM_FOV.main * settings.fovAdj / 100;
+    const tanLong = Math.tan((camFov / 2) * D2R);
+    tanHalfV = vw >= vh ? tanLong * (vh / vw) : tanLong;
   } else {
     const vw = els.video.videoWidth || 4;
     const vh = els.video.videoHeight || 3;
     vAspect = vw / vh;
     let rx = 1;
     if (vAspect > eyeAspect) rx = eyeAspect / vAspect; else ry = vAspect / eyeAspect;
-    bgMesh.scale.set(scale, scale, 1);
-    bu.uRepeat.value.set(rx, ry);
-    bu.uOffset.value.set((1 - rx) / 2, (1 - ry) / 2);
+    if (bu) {
+      bu.uMap.value = videoTex;
+      bu.uRot.value = 0;
+      bgMesh.scale.set(scale, scale, 1);
+      bu.uRepeat.value.set(rx, ry);
+      bu.uOffset.value.set((1 - rx) / 2, (1 - ry) / 2);
+    }
     const camFov = CAM_FOV[activeCam] * settings.fovAdj / 100;
     const tanLong = Math.tan((camFov / 2) * D2R);
     tanHalfV = vw >= vh ? tanLong * (vh / vw) : tanLong;
@@ -1552,6 +1754,16 @@ function loop(now) {
     camera.fov = nextFov;
     camera.aspect = eyeAspect;
     camera.updateProjectionMatrix();
+  }
+  // Only run visual-inertial fallback when neither native ARCore nor WebXR ARCore is active
+  if (!ARCORE_MODE && !isWebXR && web6dof) {
+    web6dof.update(dt, camera.quaternion, {
+      cameraOn: cameraEnabled,
+      tanHalfV,
+      aspect: vAspect,
+      paused: !!settings.travelMode,
+    });
+    camera.position.copy(web6dof.position);
   }
   camera.updateMatrixWorld();
   stereo.update(camera);
@@ -1572,6 +1784,11 @@ function loop(now) {
   // Stage 3 UDP tracker + hands.
   tracker.update(dt);
   if (cameraEnabled) {
+    if (isWebXR && xrInfo.hasCamera && hands && hands.enabled && hands.status === 'ready') {
+      const grabInterval = hands.active ? 65 : 120;
+      const framePx = webxr.grabHandPixels(renderer, now, xrCamRot, grabInterval);
+      if (framePx) hands.feedRGBA(framePx.buf, framePx.w, framePx.h, now);
+    }
     if (ARCORE_MODE) { _handCam.tanHalfV = Math.tan((camera.fov / 2) * D2R); _handCam.aspect = eyeAspect; }
     else { _handCam.tanHalfV = tanHalfV; _handCam.aspect = vAspect; }
     hands.update(dt, _handCam, immersion.value);
@@ -1582,9 +1799,10 @@ function loop(now) {
   if (ctx.diagnostics) ctx.diagnostics.update(t, dt);
   for (const id in apps) apps[id].update(t, dt);
   updateAllPanelCurves(ctx);
-  sound.updateSpatial(camera);
+  if (frameNo % 3 === 0) sound.updateSpatial(camera);
   ctx.jarvis.update(t, dt);
   toast.update(dt);
+  if (restartScreen) restartScreen.update(t, dt);
   _wq.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, anchorYaw); // environment frame: never follows you
   if (immersion.value > 0.001) env.update(t, dt, _wq);
 
@@ -1596,17 +1814,24 @@ function loop(now) {
   }
 
   // Draw: clear, then left eye, then right eye.
-  const clearAlpha = (ARCORE_MODE && cameraEnabled) ? 0 : 1;
+  const outTarget = isWebXR ? xrOut.target : null;
+  const directPortrait = !!(isWebXR && xrOut && xrOut.directPortrait);
+  const clearW = directPortrait ? xrOut.xrW : W;
+  const clearH = directPortrait ? xrOut.xrH : H;
+  const clearAlpha = ((ARCORE_MODE && cameraEnabled) || (isWebXR && cameraEnabled && !xrInfo.hasCamera && immersion.value < 0.999)) ? 0 : 1;
+  renderer.setRenderTarget(outTarget);
   renderer.setScissorTest(true);
-  renderer.setViewport(0, 0, W, H);
-  renderer.setScissor(0, 0, W, H);
+  renderer.setViewport(0, 0, clearW, clearH);
+  renderer.setScissor(0, 0, clearW, clearH);
   renderer.setClearColor(0x000000, clearAlpha);
   renderer.clear();
+  const portraitOut = directPortrait ? { W: xrOut.xrW, H: xrOut.xrH, side: xrOut.landSide } : null;
   stereoEye.value = 0;
-  drawEye(W / 2 - eyeW, eyeW, H, stereo.cameraL);
+  drawEye(W / 2 - eyeW, eyeW, H, stereo.cameraL, outTarget, clearAlpha, portraitOut, isWebXR);
   stereoEye.value = 1;
-  drawEye(W / 2, eyeW, H, stereo.cameraR);
+  drawEye(W / 2, eyeW, H, stereo.cameraR, outTarget, clearAlpha, portraitOut, isWebXR);
   renderer.setScissorTest(false);
+  if (isWebXR) webxr.finishFrame(renderer, xrInfo.W, xrInfo.H, xrInfo.portrait, directPortrait);
   if (screenshotPending) {
     screenshotPending = false;
     try {
@@ -1647,7 +1872,8 @@ function renderEyeLayers(cam) {
     renderer.render(env.scene, cam);
     renderer.toneMapping = THREE.NoToneMapping;
   }
-  if (bgMesh && cameraEnabled && stream && immersion.value < 0.999) {
+  const hasLiveCam = !!(stream || (webxr && webxr.active && webxr.hasCameraAccess));
+  if (bgMesh && cameraEnabled && hasLiveCam && immersion.value < 0.999) {
     if (immersion.value > 0.001) {
       bgMesh.material.uniforms.uInvProj.value.copy(_invProj.copy(cam.projectionMatrix).invert());
     }
@@ -1658,14 +1884,14 @@ function renderEyeLayers(cam) {
   renderer.render(scene, cam);
 }
 
-function drawEye(x, w, h, cam) {
-  const clearAlpha = (ARCORE_MODE && cameraEnabled) ? 0 : 1;
+function drawEye(x, w, h, cam, outTarget = null, clearAlpha = ((ARCORE_MODE && cameraEnabled) ? 0 : 1), portraitOut = null, isWebXR = false) {
   const k1 = (settings.barrel || 0) / 100;
   if (k1 > 0.001) {
     // Native 1.0x eyeRT (matches phone screen pixel density without expensive supersampling overdraw).
     const maxTex = Math.min(4096, renderer.capabilities.maxTextureSize || 4096);
-    const rtW = Math.min(maxTex, Math.max(2, Math.round(w * quality.pr)));
-    const rtH = Math.min(maxTex, Math.max(2, Math.round(h * quality.pr)));
+    const rtScale = outTarget ? 1 : quality.pr;
+    const rtW = Math.min(maxTex, Math.max(2, Math.round(w * rtScale)));
+    const rtH = Math.min(maxTex, Math.max(2, Math.round(h * rtScale)));
     if (!eyeRT || eyeRT.width !== rtW || eyeRT.height !== rtH) {
       if (eyeRT) eyeRT.dispose();
       eyeRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true, stencilBuffer: false });
@@ -1677,18 +1903,40 @@ function drawEye(x, w, h, cam) {
     renderer.setClearColor(0x000000, clearAlpha);
     renderer.clear();
     renderEyeLayers(cam);
-    renderer.setRenderTarget(null);
+    renderer.setRenderTarget(outTarget);
     renderer.setScissorTest(true);
-    renderer.setViewport(x, 0, w, h);
-    renderer.setScissor(x, 0, w, h);
+    if (portraitOut) {
+      const vx = 0;
+      const vw = portraitOut.W;
+      const vy = portraitOut.side > 0 ? Math.round(portraitOut.H - (x + w)) : Math.round(x);
+      const vh = Math.round(w);
+      renderer.setViewport(vx, vy, vw, vh);
+      renderer.setScissor(vx, vy, vw, vh);
+      distortMat.uniforms.uRot.value = portraitOut.side;
+    } else {
+      renderer.setViewport(x, 0, w, h);
+      renderer.setScissor(x, 0, w, h);
+      distortMat.uniforms.uRot.value = 0;
+    }
     distortMat.uniforms.uMap.value = eyeRT.texture;
     distortMat.uniforms.uK1.value = k1;
     distortMat.uniforms.uK2.value = k1 * 0.45;
+    // At full native resolution (>=1.8x or WebXR), skip 5-tap CAS to cut distortion texture fetches by 80% for max FPS.
+    distortMat.uniforms.uSharpen.value = (isWebXR || quality.pr >= 1.8) ? 0 : 1;
     distortMat.uniforms.uTexel.value.set(1 / rtW, 1 / rtH);
     renderer.render(distortScene, bgCam);
     return;
   }
+  renderer.setRenderTarget(outTarget);
   renderer.setViewport(x, 0, w, h);
   renderer.setScissor(x, 0, w, h);
   renderEyeLayers(cam);
 }
+
+// Auto-boot right back into VR after a Windows 11-style Full OS Restart.
+try {
+  if (sessionStorage.getItem('vrx_auto_boot') === '1') {
+    sessionStorage.removeItem('vrx_auto_boot');
+    setTimeout(() => { if (!running) start(); }, 250);
+  }
+} catch (_) {}

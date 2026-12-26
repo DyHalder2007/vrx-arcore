@@ -10,7 +10,7 @@ const CONNECTIONS = [
   [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
 ];
 const SEND_HZ = 60;          // run at full camera cadence (gated by video.currentTime so zero duplicates)
-const IDLE_HZ = 20;          // fast ~50 ms wake-up when raising hand while staying light when idle
+const IDLE_HZ = 12;          // ~1-2% laptop CPU when hands are lowered; instant ramp to 45-60Hz when raised
 const LOST_MS = 320;
 const GRAB_W = 192;          // 192x144 crisp dual-hand capture while staying fast on Android
 const PINCH_FREEZE_MS = 145; // lock cursor on pinch onset so fast taps never slip off buttons
@@ -90,6 +90,11 @@ export class Hands {
     this.status = 'off';      // off | loading | ready | error
     this.enabled = false;
     this.nativeMode = false;
+    this.webOffload = false;  // true in browser when POSTing frames to laptop /hands/frame
+    this.mainLandmarker = null;
+    this.mainLastT = 0;
+    this.workerTimer = 0;
+    this.maxHands = 2;
     this.list = [new Hand(0), new Hand(1)];
     this.lastResultT = 0;
     this.inflight = false;
@@ -122,6 +127,8 @@ export class Hands {
       const es = new EventSource('/hands/events');
       es.onmessage = (ev) => {
         if (!this.enabled) return;
+        // In website offload mode, landmarks arrive directly in the /hands/frame response (zero extra SSE hop)
+        if (this.webOffload && this.laptopMode !== 'webcam') return;
         try {
           const dets = JSON.parse(ev.data);
           this.feedNative(dets, this.laptopMode === 'webcam' ? 'Laptop-Webcam' : 'Laptop-AI');
@@ -140,25 +147,37 @@ export class Hands {
           const native = window.VRXNative;
           if (mode === 'webcam') {
             this.nativeMode = true;
+            this.webOffload = false;
             this.status = 'ready';
             this.delegate = 'Laptop-Webcam';
             if (native && typeof native.setHandOffload === 'function') native.setHandOffload('webcam');
             this.ctx.toast('💻 Laptop 60Hz Webcam Hands ON (0% phone load)', 2400);
           } else if (mode === 'offload') {
-            this.nativeMode = true;
-            this.status = 'ready';
-            const isLocalUsb = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-            const target = isLocalUsb
-              ? `${location.origin}/hands/frame`
-              : `udp://${location.hostname}:${st.udpPort || 5006}`;
-            this.delegate = isLocalUsb ? 'Laptop-USB-50Hz' : 'Laptop-UDP-50Hz';
-            if (native && typeof native.setHandOffload === 'function') native.setHandOffload(target);
-            this.ctx.toast(isLocalUsb ? '💻 Laptop 50Hz USB Hand Offload ON' : '💻 Laptop 50Hz Raw UDP Hand Offload ON', 2400);
+            if (native && typeof native.setHandOffload === 'function') {
+              this.nativeMode = true;
+              this.webOffload = false;
+              this.status = 'ready';
+              const isLocalUsb = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+              const target = isLocalUsb
+                ? `${location.origin}/hands/frame`
+                : `udp://${location.hostname}:${st.udpPort || 5006}`;
+              this.delegate = isLocalUsb ? 'Laptop-USB-50Hz' : 'Laptop-UDP-50Hz';
+              native.setHandOffload(target);
+              this.ctx.toast(isLocalUsb ? '💻 Laptop 50Hz USB Hand Offload ON' : '💻 Laptop 50Hz Raw UDP Hand Offload ON', 2400);
+            } else {
+              // Website mode: stream tiny JPEGs from browser camera directly to /hands/frame
+              this.nativeMode = false;
+              this.webOffload = true;
+              this.status = 'ready';
+              this.delegate = 'Laptop-Web-Offload';
+              this.ctx.toast('💻 Laptop Hand Offload ON (website mode)', 2400);
+            }
           } else {
+            this.webOffload = false;
             if (native && typeof native.setHandOffload === 'function') native.setHandOffload('');
             this.nativeMode = !!native;
             this.delegate = this.nativeMode ? 'ARCore-CPU' : (this.delegate || 'CPU');
-            if (this.enabled && !this.nativeMode && (this.status === 'off' || this.status === 'error')) this.start();
+            if (this.enabled && !this.nativeMode && !this.mainLandmarker && !this.worker) this.start();
           }
         }
       } catch (_) {}
@@ -169,6 +188,11 @@ export class Hands {
 
   setMaxHands(n) {
     const count = n === 1 ? 1 : 2;
+    this.maxHands = count;
+    if (this.worker) { try { this.worker.postMessage({ type: 'config', maxHands: count }); } catch (_) {} }
+    if (this.mainLandmarker && typeof this.mainLandmarker.setOptions === 'function') {
+      try { this.mainLandmarker.setOptions({ numHands: count }); } catch (_) {}
+    }
     const native = window.VRXNative;
     if (native && typeof native.setMaxHands === 'function') {
       try { native.setMaxHands(count); } catch (_) {}
@@ -202,9 +226,9 @@ export class Hands {
   }
 
   feedNative(dets, delegateLabel) {
-    this.nativeMode = true;
+    if (!this.webOffload) this.nativeMode = true;
     this.status = 'ready';
-    this.delegate = delegateLabel || (this.laptopMode === 'webcam' ? 'Laptop-Webcam' : this.laptopMode === 'offload' ? 'Laptop-AI' : 'ARCore-CPU');
+    this.delegate = delegateLabel || (this.laptopMode === 'webcam' ? 'Laptop-Webcam' : this.webOffload ? 'Laptop-Web-Offload' : this.laptopMode === 'offload' ? 'Laptop-AI' : 'ARCore-CPU');
     if (!this.enabled) return;
     const now = performance.now();
     const dt = Math.max(0.01, Math.min(0.15, (now - (this.lastResultT || now - 45)) / 1000));
@@ -214,28 +238,75 @@ export class Hands {
 
   start() {
     if (this.nativeMode) { this.status = 'ready'; this.delegate = 'ARCore-Native'; return; }
+    if (this.webOffload) { this.status = 'ready'; return; }
+    if (this.mainLandmarker) { this.status = 'ready'; return; }
     this.status = 'loading';
     try {
+      if (this.worker) { try { this.worker.terminate(); } catch (_) {} this.worker = null; }
       this.worker = new Worker(new URL('./hand-worker.js', import.meta.url), { type: 'module' });
-    } catch (err) {
-      this.status = 'error';
-      this.error = String(err);
+    } catch (_) {
+      this.startMainThreadFallback();
       return;
     }
     this.worker.onmessage = (e) => this.onMessage(e.data);
-    this.worker.onerror = (e) => { this.status = 'error'; this.error = e.message || 'worker failed'; this.ctx.toast('Hand tracking failed to load', 2500); };
+    this.worker.onerror = () => { this.startMainThreadFallback(); };
+    clearTimeout(this.workerTimer);
+    this.workerTimer = setTimeout(() => {
+      if (this.status === 'loading' && !this.mainLandmarker && !this.nativeMode && !this.webOffload) {
+        this.startMainThreadFallback();
+      }
+    }, 6000);
+    this.worker.postMessage({ type: 'config', maxHands: this.maxHands });
     this.worker.postMessage({ type: 'init' });
+  }
+
+  async startMainThreadFallback() {
+    if (this.mainLandmarker || this.nativeMode || this.webOffload) return;
+    clearTimeout(this.workerTimer);
+    if (this.worker) { try { this.worker.terminate(); } catch (_) {} this.worker = null; }
+    this.status = 'loading';
+    try {
+      const { HandLandmarker } = await import('../vendor/mediapipe/vision_bundle.mjs');
+      const BASE = new URL('../vendor/mediapipe/', import.meta.url).href;
+      const fileset = {
+        wasmLoaderPath: `${BASE}vision_wasm_module_internal.js`,
+        wasmBinaryPath: `${BASE}vision_wasm_module_internal.wasm`,
+      };
+      let lastErr = null;
+      for (const delegate of ['GPU', 'CPU']) {
+        try {
+          this.mainLandmarker = await HandLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: `${BASE}hand_landmarker.task`, delegate },
+            runningMode: 'VIDEO',
+            numHands: this.maxHands,
+            minHandDetectionConfidence: 0.40,
+            minHandPresenceConfidence: 0.40,
+            minTrackingConfidence: 0.35,
+          });
+          this.status = 'ready';
+          this.delegate = `Web-${delegate}`;
+          this.ctx.toast(`🙌 Hand tracking ready (${this.delegate}) · pinch to select`, 2600);
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('MediaPipe init failed');
+    } catch (err) {
+      this.status = 'error';
+      this.error = String((err && err.message) || err);
+      this.ctx.toast('Hand tracking could not start in this browser', 2600);
+    }
   }
 
   onMessage(m) {
     if (m.type === 'ready') {
+      clearTimeout(this.workerTimer);
       this.status = 'ready';
       this.delegate = m.delegate;
-      this.ctx.toast('🙌 Both hands ON · pinch either hand · 2-hand pinch to resize', 3000);
+      this.ctx.toast('🙌 Both hands ON · pinch either hand to click or grab', 3000);
     } else if (m.type === 'error') {
-      this.status = 'error';
-      this.error = m.message;
-      this.ctx.toast('Hand tracking is not supported here', 2600);
+      this.startMainThreadFallback();
     } else if (m.type === 'result') {
       this.inflight = false;
       if (!this.enabled) return;
@@ -252,22 +323,34 @@ export class Hands {
     }
   }
 
-  // Match detections to hand slots by wrist position, so each hand keeps its own pointer.
+  // Match detections to hand slots by wrist position (zero per-frame allocations).
   assign(dets, dt, now) {
-    const free = new Set(this.list);
-    const order = dets.map((d) => ({ d, w: d.pts[0] }));
-    for (const { d, w } of order) {
+    const used0 = false;
+    let u0 = used0, u1 = false;
+    const h0 = this.list[0], h1 = this.list[1];
+    const n = dets ? dets.length : 0;
+    for (let i = 0; i < n; i++) {
+      const d = dets[i];
+      const w = d && d.pts ? d.pts[0] : null;
+      if (!w) continue;
       let best = null;
       let bestD = 0.35;
-      for (const h of free) {
-        if (!h.active || !h.wrist) continue;
-        const sideBonus = (h.side && d.side && h.side === d.side) ? 0.08 : 0;
-        const dd = Math.hypot(h.wrist[0] - w[0], h.wrist[1] - w[1]) - sideBonus;
-        if (dd < bestD) { bestD = dd; best = h; }
+      if (!u0 && h0.active && h0.wrist) {
+        const dd = Math.hypot(h0.wrist[0] - w[0], h0.wrist[1] - w[1]) - (h0.side && d.side && h0.side === d.side ? 0.08 : 0);
+        if (dd < bestD) { bestD = dd; best = h0; }
       }
-      if (!best) best = [...free].find((h) => !h.active) || [...free][0];
+      if (!u1 && h1.active && h1.wrist) {
+        const dd = Math.hypot(h1.wrist[0] - w[0], h1.wrist[1] - w[1]) - (h1.side && d.side && h1.side === d.side ? 0.08 : 0);
+        if (dd < bestD) { bestD = dd; best = h1; }
+      }
+      if (!best) {
+        if (!u0 && !h0.active) best = h0;
+        else if (!u1 && !h1.active) best = h1;
+        else if (!u0) best = h0;
+        else if (!u1) best = h1;
+      }
       if (!best) break;
-      free.delete(best);
+      if (best === h0) u0 = true; else u1 = true;
       this.onHand(best, d, dt, now);
     }
   }
@@ -319,16 +402,24 @@ export class Hands {
       h.pinchHoldFrames = 0;
       this.setPinch(h, false);
     }
-    // Pose (ARC's rules): all fingers curled = fist; all extended with the thumb out = open palm.
-    const extended = FINGERS.map(([, pip, tip]) => dist(tip, 0) > dist(pip, 0) * 1.12);
-    const curled = FINGERS.map(([mcp, , tip]) => dist(tip, 0) < dist(mcp, 0) * 1.12);
+    // Pose (ARC's rules): all fingers curled = fist; all extended with the thumb out = open palm (zero alloc).
+    let allExt = true, allCurl = true, ext0 = false, extRest = false;
+    for (let i = 0; i < 4; i++) {
+      const f = FINGERS[i];
+      const dTip = dist(f[2], 0);
+      const isExt = dTip > dist(f[1], 0) * 1.12;
+      const isCurl = dTip < dist(f[0], 0) * 1.12;
+      if (!isExt) allExt = false;
+      if (!isCurl) allCurl = false;
+      if (i === 0) ext0 = isExt; else if (isExt) extRest = true;
+    }
     const thumbOut = dist(4, 5) / palm > 0.6;
-    h.fist = curled.every(Boolean);
+    h.fist = allCurl;
     let cand;
     if (h.pinching) cand = 'PINCH';
-    else if (curled.every(Boolean)) cand = 'FIST';
-    else if (extended.every(Boolean) && thumbOut) cand = 'OPEN_PALM';
-    else if (extended[0] && !extended[1] && !extended[2] && !extended[3]) cand = 'POINT';
+    else if (allCurl) cand = 'FIST';
+    else if (allExt && thumbOut) cand = 'OPEN_PALM';
+    else if (ext0 && !extRest) cand = 'POINT';
     else cand = 'OTHER';
     if (cand === 'PINCH') { h.pose = 'PINCH'; h.candidateFrames = 0; }
     else if (cand === h.candidate) { if (++h.candidateFrames >= POSE_STABLE_FRAMES) h.pose = cand; }
@@ -337,9 +428,15 @@ export class Hands {
     const rollDiff = Math.atan2(Math.sin(rawRoll - h.roll), Math.cos(rawRoll - h.roll));
     h.roll = wasActive ? h.roll + rollDiff * Math.min(1, dt * 14) : rawRoll;
     h.palm = wasActive ? damp(h.palm, palm, 14, dt) : palm;
-    const px = (p[0][0] + p[9][0]) / 2;
-    const py = (p[0][1] + p[9][1]) / 2;
-    h.palmPt = wasActive ? { x: damp(h.palmPt.x, px, 16, dt), y: damp(h.palmPt.y, py, 16, dt) } : { x: px, y: py };
+    const pmx = (p[0][0] + p[9][0]) * 0.5;
+    const pmy = (p[0][1] + p[9][1]) * 0.5;
+    if (wasActive) {
+      h.palmPt.x = damp(h.palmPt.x, pmx, 16, dt);
+      h.palmPt.y = damp(h.palmPt.y, pmy, 16, dt);
+    } else {
+      h.palmPt.x = pmx;
+      h.palmPt.y = pmy;
+    }
     // Exact midpoint of the line joining thumb tip (4) and index fingertip (8)
     const mx = (p[4][0] + p[8][0]) * 0.5;
     const my = (p[4][1] + p[8][1]) * 0.5;
@@ -365,16 +462,19 @@ export class Hands {
       const lead = calm ? 0 : Math.min(0.034, Math.max(0.012, (this.nativeMode ? 18 : this.latencyMs) * 0.00065));
       h.vx = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fx.dx));
       h.vy = calm ? 0 : Math.max(-1.6, Math.min(1.6, h.fy.dx));
-      const px = Math.min(1, Math.max(0, fx + Math.max(-0.035, Math.min(0.035, h.vx * lead))));
-      const py = Math.min(1, Math.max(0, fy + Math.max(-0.035, Math.min(0.035, h.vy * lead))));
-      if (!h.target || Math.hypot(px - h.target.x, py - h.target.y) > DEADZONE) {
-        h.target = { x: px, y: py };
+      const tx = Math.min(1, Math.max(0, fx + Math.max(-0.035, Math.min(0.035, h.vx * lead))));
+      const ty = Math.min(1, Math.max(0, fy + Math.max(-0.035, Math.min(0.035, h.vy * lead))));
+      if (!h.target) {
+        h.target = { x: tx, y: ty };
+      } else if (Math.hypot(tx - h.target.x, ty - h.target.y) > DEADZONE) {
+        h.target.x = tx;
+        h.target.y = ty;
       }
     } else {
       h.vx = 0;
       h.vy = 0;
     }
-    if (!wasActive) Object.assign(h.cursor, h.target);
+    if (!wasActive && h.target) { h.cursor.x = h.target.x; h.cursor.y = h.target.y; }
   }
 
   setPinch(h, on) {
@@ -406,22 +506,91 @@ export class Hands {
   pumpFrame(now) {
     if (this.nativeMode || !this.enabled || this.status !== 'ready' || this.inflight) return;
     const curFps = this.ctx.fps ? this.ctx.fps() : 60;
-    const baseHz = this.active ? this.sendHz : Math.min(this.sendHz, IDLE_HZ);
-    const targetHz = curFps > 0 && curFps < 46 ? Math.min(baseHz, 28) : baseHz;
+    const maxHz = this.mainLandmarker ? 26 : (this.webOffload ? 40 : this.sendHz);
+    const baseHz = this.active ? maxHz : Math.min(maxHz, IDLE_HZ);
+    const targetHz = curFps > 0 && curFps < 46 ? Math.min(baseHz, 22) : baseHz;
     const v = this.video;
-    if (now - this.lastSend < 1000 / targetHz || v.readyState < 2 || !v.videoWidth || v.currentTime === this.lastVideoTime) return;
+    if (!v || now - this.lastSend < 1000 / targetHz || v.readyState < 2 || !v.videoWidth) return;
+    if (v.currentTime > 0 && v.currentTime === this.lastVideoTime) return;
     this.lastSend = now;
     this.lastVideoTime = v.currentTime;
     const w = GRAB_W;
     const h = Math.round(GRAB_W * v.videoHeight / v.videoWidth);
-    this.inflight = true;
-    const id = ++this.frameId;
-    // Render into 160x120 2D canvas so Android Chrome produces an ultra-fast RGBA ImageBitmap.
     if (this.grab.width !== w) this.grab.width = w;
     if (this.grab.height !== h) this.grab.height = h;
     this.g2d.drawImage(v, 0, 0, w, h);
+    this._dispatchGrab(now);
+  }
+
+  // Feed upright RGBA pixel buffer directly (used by WebXR ARCore camera-access mode)
+  feedRGBA(pixels, w, h, now) {
+    if (this.nativeMode || !this.enabled || this.status !== 'ready' || this.inflight) return;
+    if (now - this.lastSend < 45) return;
+    this.lastSend = now;
+    if (this.grab.width !== w) this.grab.width = w;
+    if (this.grab.height !== h) this.grab.height = h;
+    if (!this._rgbaImg || this._rgbaImg.width !== w || this._rgbaImg.height !== h) {
+      this._rgbaImg = this.g2d.createImageData(w, h);
+    }
+    this._rgbaImg.data.set(pixels);
+    this.g2d.putImageData(this._rgbaImg, 0, 0);
+    this._dispatchGrab(now);
+  }
+
+  _dispatchGrab(now) {
+    // Path A: Website Laptop Offload (direct TCP_NODELAY JPEG -> inline JSON response, zero extra SSE hop)
+    if (this.webOffload) {
+      this.inflight = true;
+      const id = ++this.frameId;
+      const sentAt = performance.now();
+      this.grab.toBlob((blob) => {
+        if (!blob || !this.enabled || !this.webOffload) { this.inflight = false; return; }
+        fetch('/hands/frame', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob })
+          .then((r) => {
+            if (!r.ok) { this.inflight = false; this.webOffload = false; this.start(); return null; }
+            return r.json();
+          })
+          .then((dets) => {
+            this.inflight = false;
+            if (!dets || !this.enabled || !this.webOffload) return;
+            const doneAt = performance.now();
+            const rtt = Math.min(90, Math.max(6, doneAt - sentAt));
+            this.latencyMs = this.latencyMs * 0.7 + rtt * 0.3;
+            const dt = Math.max(0.01, Math.min(0.15, (doneAt - (this.lastResultT || doneAt - 25)) / 1000));
+            this.lastResultT = doneAt;
+            this.delegate = 'Laptop-AI-LowLat';
+            this.assign(dets, dt, doneAt);
+          })
+          .catch(() => { this.inflight = false; });
+      }, 'image/jpeg', 0.55);
+      setTimeout(() => { if (this.inflight && this.frameId === id) this.inflight = false; }, 320);
+      return;
+    }
+
+    // Path B: Main-Thread MediaPipe fallback (100% compatible with Android Chrome)
+    if (this.mainLandmarker) {
+      const t = Math.max(now, this.mainLastT + 1);
+      this.mainLastT = t;
+      let dets = [];
+      try {
+        const r = this.mainLandmarker.detectForVideo(this.grab, t);
+        dets = (r.landmarks || []).map((l, i) => ({
+          pts: l.map((p) => [p.x, p.y, p.z]),
+          side: r.handedness && r.handedness[i] && r.handedness[i][0] ? r.handedness[i][0].categoryName : '',
+        }));
+      } catch (_) {}
+      const dt = Math.max(0.01, (now - (this.lastResultT || now - 40)) / 1000);
+      this.lastResultT = now;
+      this.assign(dets, dt, now);
+      return;
+    }
+
+    // Path C: Off-thread Web Worker MediaPipe
+    if (!this.worker) return;
+    this.inflight = true;
+    const id = ++this.frameId;
     createImageBitmap(this.grab).then((bitmap) => {
-      if (!this.enabled) { bitmap.close(); this.inflight = false; return; }
+      if (!this.enabled || !this.worker) { bitmap.close(); this.inflight = false; return; }
       this.worker.postMessage({ type: 'frame', bitmap, t: now, id }, [bitmap]);
     }).catch(() => { this.inflight = false; });
     setTimeout(() => { if (this.inflight && this.frameId === id) this.inflight = false; }, 320); // never get stuck
@@ -561,14 +730,15 @@ export class Hands {
     }
     const m = _m;
     const q = _q;
-    CONNECTIONS.forEach(([a, b], k) => {
+    for (let k = 0; k < CONNECTIONS.length; k++) {
+      const a = CONNECTIONS[k][0], b = CONNECTIONS[k][1];
       _d.subVectors(sk.jp[b], sk.jp[a]);
       const len = _d.length();
       _mid.addVectors(sk.jp[a], sk.jp[b]).multiplyScalar(0.5);
       q.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, _d.normalize());
       m.compose(_mid, q, _sc.set(0.0028, len, 0.0028));
       sk.bones.setMatrixAt(k, m);
-    });
+    }
     q.identity();
     for (let i = 0; i < 21; i++) {
       const r = TIP_JOINTS.has(i) ? 0.0062 : 0.0042;

@@ -195,18 +195,20 @@ export function createPhotosApp(ctx) {
   });
   pickBtn.position.set(-0.405, yRow, 0);
 
+  function stepScene(dir) {
+    presetIdx = (presetIdx + dir + PRESETS.length) % PRESETS.length;
+    const p = PRESETS[presetIdx];
+    mat.map = getPresetTex(presetIdx);
+    mat.needsUpdate = true;
+    currentTitle = p.name;
+    currentAspect = p.aspect;
+    layout();
+    bar.redraw();
+  }
+
   const nextBtn = pillButton(ctx, {
     w: 0.165, h: 0.052, label: '🌄 Next Scene',
-    onSelect: () => {
-      presetIdx = (presetIdx + 1) % PRESETS.length;
-      const p = PRESETS[presetIdx];
-      mat.map = getPresetTex(presetIdx);
-      mat.needsUpdate = true;
-      currentTitle = p.name;
-      currentAspect = p.aspect;
-      layout();
-      bar.redraw();
-    },
+    onSelect: () => stepScene(1),
   });
   nextBtn.position.set(-0.222, yRow, 0);
 
@@ -256,6 +258,71 @@ export function createPhotosApp(ctx) {
   }
   layout();
 
+  // Vision Pro Photos Gestures: 1-Hand Pinch-Flick (left/right swipe) + Direct 2-Hand Pinch-to-Zoom
+  let flickStart = null; // { slot, x, t }
+  let flickCooldown = 0;
+  let zoomBase = null;   // { sep, scale }
+
+  function updatePhotoGestures(dt) {
+    const hands = ctx.hands;
+    if (!presence.open || !hands || !hands.enabled || (ctx.gaze && ctx.gaze.drag)) {
+      flickStart = null;
+      zoomBase = null;
+      return;
+    }
+    const h0 = hands.list[0];
+    const h1 = hands.list[1];
+    const p0 = !!(h0 && h0.active && h0.pinching);
+    const p1 = !!(h1 && h1.active && h1.pinching);
+
+    // 1. Direct Two-Hand Pinch-to-Zoom (spread hands apart to zoom in, bring together to zoom out)
+    if (p0 && p1) {
+      flickStart = null;
+      const sep = Math.max(0.06, Math.hypot(h0.cursor.x - h1.cursor.x, h0.cursor.y - h1.cursor.y));
+      if (!zoomBase) {
+        zoomBase = { sep, scale: group.scale.x };
+        ctx.sound.tick();
+      } else {
+        const targetS = Math.max(0.55, Math.min(2.5, zoomBase.scale * (sep / zoomBase.sep)));
+        const nextS = group.scale.x + (targetS - group.scale.x) * Math.min(1, dt * 16);
+        group.scale.setScalar(nextS);
+      }
+      return;
+    }
+    zoomBase = null;
+
+    // 2. Single-Hand Pinch-Flick Left/Right to swipe between photos/scenes
+    // Ignore flick while pinching a UI button so clicking controls never triggers an accidental swipe.
+    if (ctx.gaze && ctx.gaze.pointers) {
+      for (const p of ctx.gaze.pointers) {
+        if (p.active && p.hovered && p.hovered.userData.gaze && p.hovered.userData.gaze.onSelect) {
+          flickStart = null;
+          return;
+        }
+      }
+    }
+    const now = performance.now();
+    if (now < flickCooldown) { flickStart = null; return; }
+    const activeH = p0 ? h0 : (p1 ? h1 : null);
+    if (activeH) {
+      if (!flickStart || flickStart.slot !== activeH.slot) {
+        flickStart = { slot: activeH.slot, x: activeH.cursor.x, t: now };
+      } else {
+        const dx = activeH.cursor.x - flickStart.x;
+        const elapsed = now - flickStart.t;
+        if (elapsed < 450 && Math.abs(dx) > 0.11) {
+          stepScene(dx < 0 ? 1 : -1);
+          ctx.sound.whoosh();
+          ctx.toast(dx < 0 ? '👉 Next Photo' : '👈 Previous Photo', 1200);
+          flickCooldown = now + 520;
+          flickStart = null;
+        }
+      }
+    } else {
+      flickStart = null;
+    }
+  }
+
   const api = {
     group,
     get isOpen() { return presence.open; },
@@ -271,7 +338,10 @@ export function createPhotosApp(ctx) {
       if (ctx.setDim) ctx.setDim(0, 'photos');
       presence.hide();
     },
-    update(t, dt) { presence.update(dt); },
+    update(t, dt) {
+      presence.update(dt);
+      updatePhotoGestures(dt);
+    },
   };
   return api;
 }

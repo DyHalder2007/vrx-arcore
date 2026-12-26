@@ -9,6 +9,7 @@ let activeDelegate = '';
 let gpuErrors = 0;
 let switching = false;
 let lastT = 0;
+let desiredHands = 2;
 
 async function createLandmarker(delegate) {
   const fileset = {
@@ -18,7 +19,7 @@ async function createLandmarker(delegate) {
   return HandLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath: `${BASE}hand_landmarker.task`, delegate },
     runningMode: 'VIDEO',
-    numHands: 2,
+    numHands: desiredHands,
     minHandDetectionConfidence: 0.40,
     minHandPresenceConfidence: 0.40,
     minTrackingConfidence: 0.35,
@@ -63,6 +64,13 @@ async function fallbackToCPU() {
 self.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'init') { init(); return; }
+  if (m.type === 'config') {
+    desiredHands = m.maxHands === 1 ? 1 : 2;
+    if (landmarker && typeof landmarker.setOptions === 'function') {
+      try { landmarker.setOptions({ numHands: desiredHands }); } catch (_) {}
+    }
+    return;
+  }
   if (m.type !== 'frame') return;
   if (!landmarker || switching) {
     m.bitmap.close();

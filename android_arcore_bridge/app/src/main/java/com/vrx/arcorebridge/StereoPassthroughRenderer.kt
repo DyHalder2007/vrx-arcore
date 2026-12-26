@@ -7,6 +7,7 @@ import android.opengl.GLSurfaceView
 import android.view.Surface
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
+import com.google.ar.core.Plane
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import java.nio.ByteBuffer
@@ -25,7 +26,8 @@ class StereoPassthroughRenderer(
     private val activity: Activity,
     private val getSession: () -> Session?,
     private val handTracker: NativeHandTracker?,
-    private val onPose: (String) -> Unit
+    private val onPose: (String) -> Unit,
+    private val onWallHit: (String) -> Unit = {}
 ) : GLSurfaceView.Renderer {
 
     @Volatile
@@ -43,6 +45,9 @@ class StereoPassthroughRenderer(
     @Volatile
     var dimLevel: Float = 0f
 
+    @Volatile
+    var wallSnapActive: Boolean = false
+
     private var texId = -1
     private var program = 0
     private var aPos = 0
@@ -53,6 +58,7 @@ class StereoPassthroughRenderer(
     private var viewportW = 1
     private var viewportH = 1
     private var lastPoseMs = 0L
+    private var lastWallHitMs = 0L
     private var configuredSession: Session? = null
     @Volatile private var needRebind = true
     private var lastRotation = -1
@@ -238,8 +244,8 @@ class StereoPassthroughRenderer(
                 }
             }
 
-            // Push true 6-DOF ARCore pose to WebView locked 1:1 with 60 Hz frames (zero String.format GC allocations)
-            if (now - lastPoseMs >= 15L) {
+            // Push true 6-DOF ARCore pose at up to 120 Hz (matched to 90/120 Hz display VSync, zero GC allocations)
+            if (now - lastPoseMs >= 7L) {
                 lastPoseMs = now
                 val cam = frame.camera
                 val pose = cam.pose
@@ -261,12 +267,39 @@ class StereoPassthroughRenderer(
                 appendFixed2(poseSb, fovY); poseSb.append(");")
                 onPose(poseSb.toString())
             }
+
+            // Native ARCore vertical wall hit-test (ONLY active while dragging a panel -> 0% CPU cost normally)
+            if (wallSnapActive && now - lastWallHitMs >= 50L) {
+                lastWallHitMs = now
+                try {
+                    val hits = frame.hitTest(viewportW * 0.25f, viewportH * 0.5f)
+                    for (hit in hits) {
+                        val trackable = hit.trackable
+                        if (trackable is Plane && trackable.type == Plane.Type.VERTICAL && trackable.isPoseInPolygon(hit.hitPose)) {
+                            val hp = hit.hitPose
+                            val ht = hp.translation
+                            val hn = hp.yAxis
+                            wallSb.setLength(0)
+                            wallSb.append("window.__arcoreWallHit&&window.__arcoreWallHit(")
+                            appendFixed5(wallSb, ht[0]); wallSb.append(',')
+                            appendFixed5(wallSb, ht[1]); wallSb.append(',')
+                            appendFixed5(wallSb, ht[2]); wallSb.append(',')
+                            appendFixed5(wallSb, hn[0]); wallSb.append(',')
+                            appendFixed5(wallSb, hn[1]); wallSb.append(',')
+                            appendFixed5(wallSb, hn[2]); wallSb.append(");")
+                            onWallHit(wallSb.toString())
+                            break
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
         } catch (_: Throwable) {
             // Skip frame if session is pausing/resuming
         }
     }
 
     private val poseSb = StringBuilder(160)
+    private val wallSb = StringBuilder(128)
 
     private fun appendFixed5(sb: StringBuilder, v: Float) {
         val scaled = Math.round(v * 100000f)

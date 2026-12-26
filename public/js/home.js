@@ -6,9 +6,8 @@ import {
 } from './ui.js';
 import { drawIcon } from './icons.js';
 
-// Each app: one flat tint + a white line glyph (icons.js). Nothing else.
+// Each app: one flat tint + a white line glyph (icons.js). Settings live in the taskbar.
 export const APPS = [
-  { id: 'control', name: 'Control', tint: '#2a5cff', line: '#b8e2ff' },
   { id: 'vision', name: 'Look & Ask', tint: '#0a4a6e', line: '#7ef3ff' },
   { id: 'translate', name: 'Translate', tint: '#1b8a5a', line: '#b8ffdf' },
   { id: 'environments', name: 'Environments', tint: '#2f7cf6' },
@@ -24,7 +23,6 @@ export const APPS = [
   { id: 'music', name: 'Music', tint: '#f0386b' },
   { id: 'notes', name: 'Notes', tint: '#d4a017', line: '#fff7cc' },
   { id: 'widgets', name: 'Widgets', tint: '#f29a1c' },
-  { id: 'display', name: 'Display', tint: '#6e6e78' },
   { id: 'desktop', name: 'PC Screen', tint: '#1d8ff2' },
   { id: 'keyboard', name: 'Keyboard', tint: '#3a7bd5' },
   { id: 'youtube', name: 'YouTube', tint: '#e52d27' },
@@ -116,9 +114,9 @@ export function createHome(ctx) {
     });
   }
 
-  // 3 balanced visionOS rows (7 + 7 + 7 = 21 apps) with true 3D two-layer depth icons
+  // 3 balanced visionOS rows (7 + 6 + 6 = 19 apps) with true 3D two-layer depth icons
   const icons = [];
-  const rows = [APPS.slice(0, 7), APPS.slice(7, 14), APPS.slice(14)];
+  const rows = [APPS.slice(0, 7), APPS.slice(7, 13), APPS.slice(13)];
   const rowY = [0.22, -0.02, -0.26];
   rows.forEach((row, r) => {
     row.forEach((app, i) => {
@@ -178,11 +176,14 @@ export function createHome(ctx) {
   group.add(closeHome);
 
   let t0 = 0;
+  let animDone = false;
+  let lastClockCheck = 0;
   function open() {
     placeInFront(ctx, group, DIST, { y: -0.03 });
     drawHeader();
     presence.show();
     t0 = 0;
+    animDone = false;
     for (const ic of icons) ic.holder.scale.setScalar(0.001);
     ctx.sound.whoosh();
   }
@@ -196,13 +197,22 @@ export function createHome(ctx) {
     update(t, dt) {
       presence.update(dt);
       if (!presence.open && presence.v === 0) return;
-      t0 += dt;
-      for (const ic of icons) {
-        const k = clamp((t0 - ic.delay) / 0.4, 0, 1);
-        ic.holder.scale.setScalar(Math.max(0.001, easeOutBack(k)));
+      if (!animDone) {
+        t0 += dt;
+        let allDone = true;
+        for (let i = 0; i < icons.length; i++) {
+          const ic = icons[i];
+          const k = clamp((t0 - ic.delay) / 0.4, 0, 1);
+          if (k < 1) allDone = false;
+          ic.holder.scale.setScalar(k >= 1 ? 1 : Math.max(0.001, easeOutBack(k)));
+        }
+        if (allDone) animDone = true;
       }
-      const m = new Date().getMinutes();
-      if (m !== lastMinute) { lastMinute = m; drawHeader(); }
+      if (t - lastClockCheck >= 1.0) {
+        lastClockCheck = t;
+        const m = new Date().getMinutes();
+        if (m !== lastMinute) { lastMinute = m; drawHeader(); }
+      }
     },
   };
 }
@@ -232,7 +242,7 @@ export function createDock(ctx) {
     { label: 'Home', icon: 'home', act: () => ctx.home.toggle() },
     { label: () => (ctx.cameraOn() ? 'Camera ON' : 'Camera OFF'), icon: () => (ctx.cameraOn() ? 'camera' : 'cameraOff'), act: () => ctx.setCamera(!ctx.cameraOn()), active: () => ctx.cameraOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.55)' },
     { label: 'Worlds', icon: 'environments', act: () => ctx.launch('environments') },
-    { label: () => (ctx.diagnosticsOn && ctx.diagnosticsOn() ? 'Stats ON' : 'Stats HUD'), icon: 'display', act: () => ctx.setDiagnostics && ctx.setDiagnostics(!ctx.diagnosticsOn()), active: () => !!(ctx.diagnosticsOn && ctx.diagnosticsOn()), accent: '#30d158' },
+    { label: 'Settings', icon: 'settings', act: () => { if (ctx.apps.display && ctx.apps.display.isOpen) ctx.apps.display.close(); else ctx.launch('display'); }, active: () => !!(ctx.apps.display && ctx.apps.display.isOpen), accent: '#5fd8ff' },
     { label: 'Keyboard', icon: 'keyboard', act: () => ctx.launch('keyboard') },
     { label: () => (ctx.handsOn() ? 'Hands ON' : 'Hands OFF'), icon: 'hand', act: () => ctx.setHands(!ctx.handsOn()), active: () => ctx.handsOn(), accent: '#30d158', offColor: 'rgba(255,69,58,0.45)' },
     { label: () => (ctx.follow() ? 'Follow ON' : 'Follow OFF'), icon: 'follow', act: () => ctx.setFollow(!ctx.follow()), active: () => ctx.follow() },
@@ -267,6 +277,7 @@ export function createDock(ctx) {
   status.position.y = 0.128;
   group.add(status);
   let lastStatus = '';
+  let lastStatusCheck = 0;
   function drawStatus() {
     const env = ctx.env.current;
     const imm = Math.round(ctx.immersion.target * 100);
@@ -512,6 +523,7 @@ export function createDock(ctx) {
       hoverHoldUntil = performance.now() + 2600;
       place();
       for (const tb of toggles) tb.userData.redraw();
+      lastStatus = '';
       drawStatus();
     },
     update(t, dt) {
@@ -527,6 +539,7 @@ export function createDock(ctx) {
         hoverHoldUntil = now + 600;
         place();
         for (const tb of toggles) tb.userData.redraw(); // may have changed by voice / keys
+        lastStatus = '';
       }
       if (shown && pitch > -9 * D2R && now > hoverHoldUntil) shown = false;
       const nv = damp(vis, shown ? 1 : 0, 10, dt);
@@ -536,7 +549,7 @@ export function createDock(ctx) {
         minBarGroup.visible = !!(ctx.minimized && ctx.minimized.length) && vis > 0.005;
       }
       if (vis > 0) {
-        drawStatus();
+        if (!lastStatus || now - lastStatusCheck >= 500) { lastStatusCheck = now; drawStatus(); }
         const hb = hoveredDockButton();
         if (hb) {
           const text = typeof hb.label === 'function' ? hb.label() : hb.label;

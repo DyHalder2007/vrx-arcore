@@ -105,15 +105,18 @@
   }
   .seg button.on { color: #041018; font-weight: 700; background: var(--accent); border-color: var(--accent); }
 
-  /* in-VR settings */
+  /* in-VR settings & WebXR DOM overlay */
+  #vrOverlay {
+    position: fixed; inset: 0; pointer-events: none; background: transparent; z-index: 20;
+  }
   #gear {
-    position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
-    width: 40px; height: 40px; border-radius: 50%; font-size: 20px; line-height: 1;
+    position: absolute; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    width: 40px; height: 40px; border-radius: 50%; font-size: 20px; line-height: 1; pointer-events: auto;
     color: var(--text); background: rgba(5, 10, 22, 0.55); border: 1px solid rgba(46, 230, 255, 0.35);
   }
   #vrSettings {
     position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
-    background: rgba(0, 0, 0, 0.35); touch-action: auto;
+    background: rgba(0, 0, 0, 0.35); touch-action: auto; pointer-events: auto;
   }
   #vrSettings.on { display: flex; }
   #vrSettings .sheet {
@@ -215,12 +218,14 @@
 
 <section id="vr">
   <canvas id="gl"></canvas>
-  <div id="fpsMeter">-- FPS</div>
-  <button id="gear" type="button" aria-label="Settings">⚙</button>
-  <div id="vrSettings">
-    <div class="sheet">
-      <div id="vrSlot"></div>
-      <button id="done" type="button">Done</button>
+  <div id="vrOverlay">
+    <div id="fpsMeter">-- FPS</div>
+    <button id="gear" type="button" aria-label="Settings">⚙</button>
+    <div id="vrSettings">
+      <div class="sheet">
+        <div id="vrSlot"></div>
+        <button id="done" type="button">Done</button>
+      </div>
     </div>
   </div>
   <div id="rotate">

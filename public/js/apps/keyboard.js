@@ -1,4 +1,4 @@
-// Virtual Floating Spatial Keyboard + Voice Dictation for PC (/pc/input) and in-VR text entry.
+// Virtual Floating Spatial Keyboard: Gaze/Pinch Typing + Voice Dictation.
 import { makeWindow, makeButton, pillButton, placeInFront, Presence, roundRect, font, fitText } from '../ui.js';
 
 const ROWS_LOWER = [
@@ -104,26 +104,27 @@ export function createKeyboardApp(ctx) {
   }
 
   const win = makeWindow(ctx, {
-    w: 0.96, h: 0.56,
+    w: 0.96, h: 0.58,
     onClose: () => api.close(),
     draw: (c, W, H, u) => {
       c.fillStyle = '#fff';
       c.textBaseline = 'middle';
       c.textAlign = 'left';
-      c.font = font(700, 2.4 * u);
-      c.fillText(listening ? '🎙️ Listening… speak now' : '⌨️ Spatial Keyboard (PC Input)', 3.5 * u, 3.8 * u);
+      c.font = font(700, 2.3 * u);
+      const title = listening ? '🎙️ Listening… speak now' : '⌨️ Spatial Keyboard';
+      c.fillText(title, 3.5 * u, 3.8 * u);
       // Live text buffer bar
-      roundRect(c, 3.2 * u, 6.2 * u, W - 6.4 * u, 5.2 * u, 1.4 * u);
+      roundRect(c, 3.2 * u, 6.6 * u, W - 6.4 * u, 5.0 * u, 1.4 * u);
       c.fillStyle = 'rgba(10, 18, 32, 0.72)';
       c.fill();
       c.lineWidth = 1.5;
       c.strokeStyle = listening ? '#30d158' : 'rgba(95, 216, 255, 0.45)';
       c.stroke();
       const liveText = interim ? (buffer ? `${buffer} ${interim}` : interim) : buffer;
-      const shown = liveText || (listening ? 'Listening for your voice…' : 'Tap keys or Dictate to type on your laptop…');
+      const shown = liveText || (listening ? 'Listening for your voice…' : 'Pinch or gaze any key, or tap Dictate…');
       c.fillStyle = interim ? '#7ef0a6' : (buffer ? '#ffffff' : 'rgba(255,255,255,0.45)');
-      c.font = font(500, fitText(c, shown, 500, 2.0 * u, W - 10 * u));
-      c.fillText(shown, 5 * u, 8.8 * u);
+      c.font = font(500, fitText(c, shown, 500, 1.95 * u, W - 10 * u));
+      c.fillText(shown, 5 * u, 9.1 * u);
     },
   });
   ctx.world.add(win.group);
@@ -174,8 +175,8 @@ export function createKeyboardApp(ctx) {
     shiftBtn.userData.redraw();
   }
 
-  // Bottom action row: Shift, Dictate, Space, Backspace, Enter, Search YT
-  const yBot = -0.215;
+  // Bottom action row: Shift, Dictate, Space, Backspace, Enter, Clear
+  const yBot = -0.220;
   const shiftBtn = pillButton(ctx, {
     w: 0.115, h: 0.064, label: '⇧ Shift', active: () => shift,
     onSelect: () => { shift = !shift; redrawKeys(); },
@@ -220,7 +221,7 @@ export function createKeyboardApp(ctx) {
     get isOpen() { return presence.open; },
     get text() { return buffer; },
     open() {
-      placeInFront(ctx, win.group, 1.25, { y: -0.26 });
+      placeInFront(ctx, win.group, 1.05, { y: -0.22 });
       win.redraw();
       presence.show();
       ctx.sound.whoosh();
@@ -229,7 +230,9 @@ export function createKeyboardApp(ctx) {
       if (listening) stopListening();
       presence.hide();
     },
-    update(t, dt) { presence.update(dt); },
+    update(t, dt) {
+      presence.update(dt);
+    },
   };
   return api;
 }

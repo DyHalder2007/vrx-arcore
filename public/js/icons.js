@@ -103,6 +103,17 @@ const ICONS = {
       c.restore();
     }
   },
+  settings: (c) => {
+    circle(c, 12, 12, 3.2);
+    circle(c, 12, 12, 6.8);
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      c.beginPath();
+      c.moveTo(12 + Math.cos(a) * 6.8, 12 + Math.sin(a) * 6.8);
+      c.lineTo(12 + Math.cos(a) * 9.6, 12 + Math.sin(a) * 9.6);
+      c.stroke();
+    }
+  },
 };
 
 export const ICON_NAMES = Object.keys(ICONS);

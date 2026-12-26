@@ -79,12 +79,12 @@ export function createMindfulnessApp(ctx) {
   let lastPhase = '';
   let lastHudSec = -1;
 
-  // Gentle harmonic meditation bowl chime via Web Audio (zero external assets)
-  let audioCtx = null;
+  // Gentle harmonic meditation bowl chime via shared Web Audio context (zero external assets)
   function playChime(freq) {
     if (!chimeOn) return;
     try {
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const audioCtx = ctx.sound && ctx.sound.unlock ? ctx.sound.unlock() : null;
+      if (!audioCtx) return;
       if (audioCtx.state === 'suspended') audioCtx.resume();
       const now = audioCtx.currentTime;
       const osc = audioCtx.createOscillator();
@@ -142,8 +142,8 @@ export function createMindfulnessApp(ctx) {
       bar.redraw();
     },
   });
-  btnStart.position.set(-0.36, -0.026, 0.004);
-  bar.group.add(btnStart);
+  btnStart.position.set(-0.36, -0.026, 0);
+  bar.content.add(btnStart);
 
   const btnDur = pillButton(ctx, {
     w: 0.18, h: 0.052,
@@ -155,8 +155,8 @@ export function createMindfulnessApp(ctx) {
       bar.redraw();
     },
   });
-  btnDur.position.set(-0.14, -0.026, 0.004);
-  bar.group.add(btnDur);
+  btnDur.position.set(-0.14, -0.026, 0);
+  bar.content.add(btnDur);
 
   const btnDim = pillButton(ctx, {
     w: 0.22, h: 0.052,
@@ -165,12 +165,12 @@ export function createMindfulnessApp(ctx) {
     accent: '#6366f1',
     onSelect: () => {
       dimOn = !dimOn;
-      if (ctx.setDim) ctx.setDim('mindfulness', dimOn ? 0.65 : 0);
+      if (ctx.setDim) ctx.setDim(dimOn ? 0.65 : 0, 'mindfulness');
       btnDim.userData.redraw();
     },
   });
-  btnDim.position.set(0.08, -0.026, 0.004);
-  bar.group.add(btnDim);
+  btnDim.position.set(0.08, -0.026, 0);
+  bar.content.add(btnDim);
 
   const btnChime = pillButton(ctx, {
     w: 0.22, h: 0.052,
@@ -182,8 +182,8 @@ export function createMindfulnessApp(ctx) {
       btnChime.userData.redraw();
     },
   });
-  btnChime.position.set(0.32, -0.026, 0.004);
-  bar.group.add(btnChime);
+  btnChime.position.set(0.32, -0.026, 0);
+  bar.content.add(btnChime);
 
   // Reusable scratch objects for zero-GC animation loop
   const dummy = new THREE.Object3D();
@@ -273,14 +273,14 @@ export function createMindfulnessApp(ctx) {
       running = true;
       elapsed = 0;
       lastPhase = '';
-      if (dimOn && ctx.setDim) ctx.setDim('mindfulness', 0.65);
+      if (dimOn && ctx.setDim) ctx.setDim(0.65, 'mindfulness');
       btnStart.userData.redraw();
       bar.redraw();
       ctx.sound.whoosh();
     },
     close() {
       presence.hide();
-      if (ctx.setDim) ctx.setDim('mindfulness', 0);
+      if (ctx.setDim) ctx.setDim(0, 'mindfulness');
     },
     update(t, dt) {
       presence.update(dt);

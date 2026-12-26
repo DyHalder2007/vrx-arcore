@@ -79,11 +79,12 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var ttsReady = false
     private var installRequested = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    @Volatile private var activeRefreshRate = 60f
+    @Volatile private var activeRefreshRate = 90f
     @Volatile private var userCameraEnabled = true
     @Volatile private var userHandsEnabled = true
     private val pendingPoseJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val pendingHandsJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    private val pendingWallHitJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val jsFlushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     private val telemetryHandler = Handler(Looper.getMainLooper())
     private val telemetryRunnable = object : Runnable {
@@ -99,14 +100,13 @@ class MainActivity : AppCompatActivity() {
                 jsFlushScheduled.set(false)
                 val pose = pendingPoseJs.getAndSet(null)
                 val hands = pendingHandsJs.getAndSet(null)
-                val combined = when {
-                    pose != null && hands != null -> pose + hands
-                    pose != null -> pose
-                    hands != null -> hands
-                    else -> null
-                }
-                if (combined != null) {
-                    webView.evaluateJavascript(combined, null)
+                val wall = pendingWallHitJs.getAndSet(null)
+                if (pose != null || hands != null || wall != null) {
+                    val sb = StringBuilder(256)
+                    if (pose != null) sb.append(pose)
+                    if (hands != null) sb.append(hands)
+                    if (wall != null) sb.append(wall)
+                    webView.evaluateJavascript(sb.toString(), null)
                 }
             }
         }
@@ -213,6 +213,11 @@ class MainActivity : AppCompatActivity() {
         fun setCameraLayout(scale: Float, eyeWidthFraction: Float) {
             renderer.cameraScale = scale.coerceIn(0.3f, 1.5f)
             renderer.eyeWFrac = eyeWidthFraction.coerceIn(0.2f, 0.5f)
+        }
+
+        @JavascriptInterface
+        fun setWallSnapActive(active: Boolean) {
+            renderer.wallSnapActive = active
         }
 
         @JavascriptInterface
@@ -325,7 +330,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        lockDisplayRefreshRate(60f)
+        lockDisplayRefreshRate(90f)
         hideSystemUi()
 
         tts = TextToSpeech(this) { status ->
@@ -362,6 +367,10 @@ class MainActivity : AppCompatActivity() {
             handTracker = handTracker,
             onPose = { js ->
                 pendingPoseJs.set(js)
+                scheduleJsFlush()
+            },
+            onWallHit = { js ->
+                pendingWallHitJs.set(js)
                 scheduleJsFlush()
             }
         )
@@ -510,7 +519,8 @@ class MainActivity : AppCompatActivity() {
                         configure(Config(this).apply {
                             focusMode = Config.FocusMode.AUTO
                             updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                            planeFindingMode = Config.PlaneFindingMode.DISABLED
+                            // Vertical-only plane finding enables native wall-stick with minimal CPU cost
+                            planeFindingMode = Config.PlaneFindingMode.VERTICAL
                         })
                     }
                     true
@@ -551,7 +561,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun lockDisplayRefreshRate(targetHz: Float = 60f) {
+    private fun lockDisplayRefreshRate(preferredHz: Float = 90f) {
         try {
             val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
             if (disp != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -559,7 +569,12 @@ class MainActivity : AppCompatActivity() {
                 val sameRes = disp.supportedModes.filter {
                     it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight
                 }.ifEmpty { disp.supportedModes.toList() }
-                val chosen = sameRes.minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) } ?: cur
+                // Prefer 90Hz for cool sustained high-FPS; else pick highest supported mode (up to 120Hz) >= 60Hz.
+                val highModes = sameRes.filter { it.refreshRate >= 59f && it.refreshRate <= 125f }
+                val chosen = highModes.firstOrNull { kotlin.math.abs(it.refreshRate - preferredHz) <= 3f }
+                    ?: highModes.maxByOrNull { it.refreshRate }
+                    ?: sameRes.maxByOrNull { it.refreshRate }
+                    ?: cur
                 val lp = window.attributes
                 lp.preferredDisplayModeId = chosen.modeId
                 lp.preferredRefreshRate = chosen.refreshRate
@@ -567,16 +582,16 @@ class MainActivity : AppCompatActivity() {
                 activeRefreshRate = chosen.refreshRate
             } else {
                 val lp = window.attributes
-                lp.preferredRefreshRate = targetHz
+                lp.preferredRefreshRate = preferredHz
                 window.attributes = lp
-                activeRefreshRate = targetHz
+                activeRefreshRate = preferredHz
             }
         } catch (_: Throwable) {}
     }
 
     override fun onResume() {
         super.onResume()
-        lockDisplayRefreshRate(60f)
+        lockDisplayRefreshRate(90f)
         hideSystemUi()
         VRXNotificationService.onNotification = { app, title, text ->
             val js = "window.__arcoreNotification&&window.__arcoreNotification(${JSONObject.quote(app)},${JSONObject.quote(title)},${JSONObject.quote(text)});"

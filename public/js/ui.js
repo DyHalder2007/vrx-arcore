@@ -244,8 +244,7 @@ export function movePanelDepth(ctx, owner, delta) {
 // ---------------------------------------------------------------------------
 // Gaze: pointers that select things.
 //  · Head: the centre of your view. Look at something for DWELL seconds (the ring fills) or tap.
-//  · Hands: each tracked hand has its own pointer; pinch to select, pinch a grab bar to carry a
-//    window, and while carrying it pinch with the other hand and spread / close both to resize.
+//  · Hands: each tracked hand has its own pointer; pinch to select, pinch a grab bar to carry a window.
 //  · Magnetic lock: near a button, the pointer snaps onto it and holds on until you clearly
 //    move away, so small hand shakes (and the pinch itself) don't lose the target.
 // ---------------------------------------------------------------------------
@@ -253,6 +252,7 @@ const _o = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _p = new THREE.Vector3();
 const _v = new THREE.Vector3();
+const _camLocal = new THREE.Vector3();
 const _s = new THREE.Sphere();
 
 function isShown(o) {
@@ -341,7 +341,7 @@ export class Gaze {
     const p = (this.gazePinchMode && this.head.active) ? this.head : (hand ? this.pointerFor(hand) : this.primary);
     if (this.drag) {
       if (this.drag.pointer === p) this.endDrag();
-      return; // the other hand pinching while carrying = resize (handled in update)
+      return;
     }
     this.primary = p;
     const m = this.resolveClickTarget(p);
@@ -437,31 +437,25 @@ export class Gaze {
     this.sound.tick();
   }
 
-  // 1-Hand visionOS Corner Resize: hold & slide right -> larger, slide left -> smaller.
-  startResizeSlide(obj, { onDrop } = {}) {
-    const p = this.firing || this.primary;
-    obj.getWorldPosition(_p);
-    this.camera.getWorldPosition(_o);
-    const ray = _p.clone().sub(_o);
-    const dist0 = Math.max(0.55, ray.length());
-    if (ray.lengthSq() < 1e-6) ray.set(0, 0, -1); else ray.normalize();
-    const right = new THREE.Vector3(0, 1, 0).cross(ray.clone().negate());
-    if (right.lengthSq() < 1e-4) right.set(1, 0, 0); else right.normalize();
-    const startAngle = Math.atan2(p.dir.dot(right), Math.max(0.1, p.dir.dot(ray)));
-    const scale0 = obj.scale.x || 1;
-    this.drag = {
-      mode: 'resize', obj, pointer: p, ray, right, dist0, dist: dist0, startAngle, still: 0, onDrop, scale0, curScale: scale0,
-    };
-    p.hovered = null;
-    p.locked = null;
-    this.sound.tick();
-  }
 
   endDrag() {
     if (!this.drag) return;
     const d = this.drag;
     this.drag = null;
     d.pointer.fired = true; // don't instantly select what's under the pointer
+    if (d.obj) {
+      d.obj.userData.userPlaced = true;
+      // If ARCore detects a real vertical wall right where you released the panel, stick it flush to that wall
+      if (d.mode === 'move' && typeof this.getWallSnap === 'function') {
+        const snap = this.getWallSnap();
+        if (snap) {
+          d.obj.position.copy(snap.pos);
+          d.obj.rotation.set(0, snap.yaw, 0);
+          if (this.onWallStick) this.onWallStick();
+        }
+      }
+      if (typeof d.obj.userData.refreshCurve === 'function') d.obj.userData.refreshCurve();
+    }
     this.sound.click();
     if (d.onDrop) d.onDrop();
   }
@@ -707,24 +701,6 @@ export class Gaze {
   updateDrag(p, dt) {
     const dr = this.drag;
     const obj = dr.obj;
-    if (dr.mode === 'resize') {
-      const curAngle = Math.atan2(p.dir.dot(dr.right), Math.max(0.1, p.dir.dot(dr.ray)));
-      const deltaAngle = curAngle - dr.startAngle;
-      const targetScale = clamp(dr.scale0 * (1 + deltaAngle * 2.2), 0.5, 2.1);
-      dr.curScale = damp(dr.curScale, targetScale, 14, dt);
-      obj.scale.setScalar(dr.curScale);
-      if (obj.userData && obj.userData.refreshCurve) obj.userData.refreshCurve();
-      p.dist = damp(p.dist, dr.dist, 12, dt);
-      p.hovered = null;
-      if (dr.byPinch && p.isHand) {
-        p.progress = 1;
-      } else {
-        dr.still = p.turnSpeed < 0.22 ? dr.still + dt : Math.max(0, dr.still - dt * 3);
-        p.progress = Math.min(1, dr.still / 1.3);
-        if (dr.still > 1.3) this.endDrag();
-      }
-      return;
-    }
     if (dr.mode === 'depth') {
       const curAngle = Math.atan2(p.dir.dot(dr.right), Math.max(0.1, p.dir.dot(dr.ray)));
       const deltaAngle = curAngle - dr.startAngle;
@@ -744,57 +720,40 @@ export class Gaze {
       }
       return;
     }
-    // Two-hand resize: when the second hand pinches while carrying a window, lock position
-    // and smoothly scale the window as you spread or bring your two hands together.
-    const other = (dr.byPinch && p.isHand)
-      ? this.handPointers.find((q) => q !== p && q.active && q.src && q.src.pinching)
-      : null;
-    if (!other) {
-      _p.copy(p.dir).multiplyScalar(dr.dist).add(_o);
-      _p.y += dr.offsetY;
-      if (this.snapGrid) {
-        // Soft height snap to eye-level horizon or any other visible window
-        let snappedY = false;
-        for (const otherPanel of _managedPanels) {
-          if (otherPanel === obj || !otherPanel.visible || !otherPanel.parent) continue;
-          otherPanel.getWorldPosition(_v);
-          if (Math.abs(_p.y - _v.y) < 0.085) { _p.y = _v.y; snappedY = true; break; }
-        }
-        if (!snappedY && Math.abs(_p.y - _o.y) < 0.055) _p.y = _o.y;
-        // Soft 15-degree horizontal angular snap for tidy side-by-side arrangement
-        const dx = _p.x - _o.x;
-        const dz = _p.z - _o.z;
-        const rad = Math.hypot(dx, dz);
-        if (rad > 0.25) {
-          const ang = Math.atan2(dx, dz);
-          const step = Math.PI / 12;
-          const nearest = Math.round(ang / step) * step;
-          if (Math.abs(ang - nearest) < 0.045) {
-            _p.x = _o.x + Math.sin(nearest) * rad;
-            _p.z = _o.z + Math.cos(nearest) * rad;
-          }
+    _p.copy(p.dir).multiplyScalar(dr.dist).add(_o);
+    _p.y += dr.offsetY;
+    if (this.snapGrid) {
+      // Soft height snap to eye-level horizon or any other visible window
+      let snappedY = false;
+      for (const otherPanel of _managedPanels) {
+        if (otherPanel === obj || !otherPanel.visible || !otherPanel.parent) continue;
+        otherPanel.getWorldPosition(_v);
+        if (Math.abs(_p.y - _v.y) < 0.085) { _p.y = _v.y; snappedY = true; break; }
+      }
+      if (!snappedY && Math.abs(_p.y - _o.y) < 0.055) _p.y = _o.y;
+      // Soft 15-degree horizontal angular snap for tidy side-by-side arrangement
+      const dx = _p.x - _o.x;
+      const dz = _p.z - _o.z;
+      const rad = Math.hypot(dx, dz);
+      if (rad > 0.25) {
+        const ang = Math.atan2(dx, dz);
+        const step = Math.PI / 12;
+        const nearest = Math.round(ang / step) * step;
+        if (Math.abs(ang - nearest) < 0.045) {
+          _p.x = _o.x + Math.sin(nearest) * rad;
+          _p.z = _o.z + Math.cos(nearest) * rad;
         }
       }
-      obj.parent.worldToLocal(_p);
-      obj.position.lerp(_p, Math.min(1, dt * 14));
-      const camLocal = obj.parent.worldToLocal(_o.clone());
-      obj.rotation.set(0, Math.atan2(camLocal.x - obj.position.x, camLocal.z - obj.position.z), 0);
     }
+    obj.parent.worldToLocal(_p);
+    obj.position.lerp(_p, Math.min(1, dt * 14));
+    _camLocal.copy(_o);
+    obj.parent.worldToLocal(_camLocal);
+    obj.rotation.set(0, Math.atan2(_camLocal.x - obj.position.x, _camLocal.z - obj.position.z), 0);
     p.dist = damp(p.dist, dr.dist, 10, dt);
     p.hovered = null;
     if (dr.byPinch && p.isHand) {
       p.progress = 1;                 // held by the pinch: open your fingers to drop it
-      if (other) {
-        const sep = p.dir.angleTo(other.dir);
-        if (!dr.scale0) {
-          dr.scale0 = { sep: Math.max(0.05, sep), s: obj.scale.x };
-          this.sound.tick();
-          if (this.onResizeStart) this.onResizeStart(obj);
-        }
-        const s = clamp(dr.scale0.s * (sep / dr.scale0.sep), 0.45, 3);
-        obj.scale.setScalar(damp(obj.scale.x, s, 18, dt));
-        other.progress = 1;
-      } else dr.scale0 = null;
     } else {
       dr.still = p.turnSpeed < 0.22 ? dr.still + dt : Math.max(0, dr.still - dt * 3);
       p.progress = Math.min(1, dr.still / 1.3);
@@ -1007,33 +966,6 @@ export function makeOrnament(ctx, owner, { y, onClose, scale = 1 }) {
   depthBar.position.x = 0.115;
   g.add(depthBar);
 
-  // 1-Hand visionOS Curved Corner Resize Arc: pinch & slide right -> larger, left -> smaller.
-  const resizeBtn = makeButton(ctx, {
-    w: 0.056, h: 0.044, grow: 0.18, lift: 0.008,
-    draw: (c, W, H) => {
-      c.save();
-      c.lineCap = 'round';
-      c.lineWidth = Math.max(4, H * 0.16);
-      c.strokeStyle = 'rgba(255,255,255,0.88)';
-      c.shadowColor = 'rgba(130,220,255,0.75)';
-      c.shadowBlur = H * 0.22;
-      // Signature visionOS curved bottom-right corner arc
-      c.beginPath();
-      c.arc(W * 0.34, H * 0.34, Math.min(W, H) * 0.44, 0.05 * Math.PI, 0.48 * Math.PI);
-      c.stroke();
-      c.restore();
-    },
-    onSelect: () => {
-      ctx.gaze.startResizeSlide(owner, {
-        onDrop: () => {
-          pinPanelInWorld(ctx, owner);
-          ctx.toast(`⤢ Scale: ${Math.round((owner.scale.x || 1) * 100)}%`, 1300);
-        },
-      });
-    },
-  });
-  resizeBtn.position.set(0.22, 0.004, 0);
-  g.add(resizeBtn);
 
   // Minimize button (yellow glass circle with '-') -> sends panel to the Minimized Panels bar
   const minBtn = iconButton(ctx, {
@@ -1107,6 +1039,8 @@ export function updateAllPanelCurves(ctx) {
   for (const e of _curvedPanels) {
     const g = e.group;
     if (!g.visible || !g.parent) continue;
+    // Lock panel curvature once computed so moving/rotating your head never warps or shifts buttons
+    if (e.lastR >= 0) continue;
     let R = 0;
     if (e.radiusScale > 0) {
       g.getWorldPosition(_cpObj);
@@ -1114,7 +1048,6 @@ export function updateAllPanelCurves(ctx) {
       const sc = Math.max(0.25, g.scale.x || 1);
       R = clamp((d * e.radiusScale) / sc, 0.72, 8.0);
     }
-    if (e.lastR >= 0 && Math.abs(R - e.lastR) < 0.08) continue;
     e.lastR = R;
     for (const m of e.meshes) applyPlaneCurve(m, R);
     for (const cg of e.childGroups) {
