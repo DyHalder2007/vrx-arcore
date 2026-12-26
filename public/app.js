@@ -347,7 +347,7 @@ async function start() {
   enterVR();
 }
 
-const VIDEO_QUALITY = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 90 } };
+const VIDEO_QUALITY = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } };
 
 function stopStream() {
   if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -781,41 +781,32 @@ let eyeRT = null, distortScene, distortMat;
 // Automatic render resolution: as sharp as the screen allows (iPhones are 3×), lowered a step
 // whenever the frame rate drops, raised again when there's headroom. If a lower resolution
 // doesn't make it faster (e.g. Low Power Mode caps Safari at 30 fps), it goes back up.
+// High-resolution locked 60 FPS auto-scaler: starts crisp at 2.0x (up to 2.5x native),
+// trims slightly only if FPS dips below 54 so the display stays locked at a rock-solid 60 FPS.
 const _rawDpr = Math.max(window.devicePixelRatio || 2, 1);
-const _nativeHz = (window.VRXNative && typeof window.VRXNative.getDisplayRefreshRate === 'function')
-  ? (window.VRXNative.getDisplayRefreshRate() || 60) : 60;
-const _isHighHz = _nativeHz >= 85;
-const _maxPr = Math.min(_rawDpr, _isHighHz ? 1.75 : 2.2);
-const _startPr = _isHighHz ? Math.min(_maxPr, 1.35) : (ARCORE_MODE ? Math.min(_maxPr, 1.65) : Math.min(_maxPr, 1.8));
+const _maxPr = Math.min(_rawDpr, 2.5);
+const _startPr = Math.min(_maxPr, 2.0);
 const quality = {
-  targetFps: _isHighHz ? 90 : 60,
+  targetFps: 60,
   max: _maxPr,
-  min: _isHighHz ? 0.95 : (ARCORE_MODE ? 1.0 : Math.max(1.0, +(_maxPr * 0.6).toFixed(2))),
+  min: Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
   pr: _startPr,
   good: 0,
   lockUntil: 0,
   last: null, // { fpsBefore, at }
   step(fps, now) {
-    // Auto-detect 90/120 Hz browser sessions even outside the native bridge
-    if (fps > 68 && this.targetFps < 90) {
-      this.targetFps = 90;
-      this.max = Math.min(_rawDpr, 1.75);
-      this.min = 0.95;
-    }
-    const lowCut = this.targetFps >= 90 ? 80 : 52;
-    const highCut = this.targetFps >= 90 ? 86 : 55;
     let next = this.pr;
     if (this.last) {
       if (now - this.last.at > 2000) {
-        if (fps < this.last.fpsBefore + 3) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.lockUntil = now + 25000; }
+        if (fps < this.last.fpsBefore + 2) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.lockUntil = now + 25000; }
         else this.noRaiseUntil = now + 10000;
         this.last = null;
       }
-    } else if (fps < lowCut && now > this.lockUntil && this.pr > this.min) {
+    } else if (fps < 54 && now > this.lockUntil && this.pr > this.min) {
       this.last = { fpsBefore: fps, at: now };
       next = Math.max(this.min, +(this.pr - 0.15).toFixed(2));
       this.good = 0;
-    } else if (fps >= highCut) {
+    } else if (fps >= 57) {
       this.good++;
       if (this.good >= 2 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + 0.15).toFixed(2)); this.good = 0; }
     } else {
@@ -911,7 +902,7 @@ function initThree() {
   renderer.setPixelRatio(quality.pr);
   renderer.autoClear = false;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  TEX.aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  TEX.aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   // See-through layers (glass windows, icons, labels) are drawn far → near by their real distance
   // from your eyes. three.js's default uses depth along the view direction, which changes as you
   // turn your head: overlapping panels then swap order and icons at the side flicker or vanish
@@ -1492,9 +1483,7 @@ function loop(now) {
     if (now - enteredAt > 4000 && document.visibilityState === 'visible') quality.step(fpsShown, now);
     if (els.fpsMeter) {
       els.fpsMeter.textContent = `${fpsShown} FPS · ${Math.round(quality.pr * 100) / 100}×`;
-      const greenCut = quality.targetFps >= 90 ? 82 : 55;
-      const amberCut = quality.targetFps >= 90 ? 60 : 40;
-      els.fpsMeter.style.color = fpsShown >= greenCut ? '#3ee39a' : (fpsShown >= amberCut ? '#ffb45a' : '#ff5e6c');
+      els.fpsMeter.style.color = fpsShown >= 56 ? '#3ee39a' : (fpsShown >= 45 ? '#ffb45a' : '#ff5e6c');
     }
   }
 
