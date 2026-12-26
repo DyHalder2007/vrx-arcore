@@ -126,6 +126,14 @@ window.__arcoreDictation = (text, isFinal, err) => {
     d.onFinal(clean);
   }
 };
+window.__arcoreTtsDone = () => {
+  const cb = ctx && ctx._ttsOnEnd;
+  if (ctx) ctx._ttsOnEnd = null;
+  if (typeof cb === 'function') cb();
+};
+window.__arcorePhotoPicked = (name, dataUrl) => {
+  if (ctx && typeof ctx._onPhotoPicked === 'function') ctx._onPhotoPicked(name, dataUrl);
+};
 
 let stream = null;
 let cameraEnabled = true;
@@ -138,7 +146,7 @@ let threeReady = false;
 // fovAdj: fine-tunes how well virtual things stay locked to the room (%).
 // follow: windows come with you when you turn your head (off = they stay where you put them).
 // hands: point and pinch with your hand instead of your head.
-const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: true, maxHands: 2, tracker: true, pcAudio: true, jarvisWake: true, lowLightBoost: false, autoRestore: false, travelMode: false };
+const DEFAULTS = { cam: 'ultra', lens: 62, sizeUltra: 100, sizeMain: 62, fovAdj: 100, barrel: 22, env: 'forest', follow: false, snapGrid: true, hands: true, gazePinch: true, maxHands: 2, tracker: true, pcAudio: false, jarvisWake: true, lowLightBoost: false, autoRestore: false, travelMode: false };
 const SETTINGS_KEY = 'neoview.settings.v2';
 const settings = loadSettings();
 const CAM_FOV = { ultra: 104, main: 66 }; // horizontal FOV of each iPhone camera (4:3)
@@ -1215,6 +1223,41 @@ function initThree() {
         try { d.rec.stop(); } catch (_) {}
       }
       if (ctx.jarvis && typeof ctx.jarvis.resumeWake === 'function') ctx.jarvis.resumeWake(600);
+    },
+    speak: (text, { lang = 'en-US', rate = 1.04, onEnd = null } = {}) => {
+      const clean = String(text || '').trim();
+      if (!clean) { if (onEnd) onEnd(); return; }
+      ctx.stopSpeaking();
+      if (window.VRXNative && typeof window.VRXNative.speakText === 'function') {
+        ctx._ttsOnEnd = onEnd;
+        try {
+          window.VRXNative.speakText(clean, lang, rate);
+          return;
+        } catch (_) {
+          ctx._ttsOnEnd = null;
+        }
+      }
+      if ('speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(clean);
+          u.lang = lang;
+          u.rate = rate;
+          if (onEnd) { u.onend = onEnd; u.onerror = onEnd; }
+          window.speechSynthesis.speak(u);
+          return;
+        } catch (_) {}
+      }
+      if (onEnd) onEnd();
+    },
+    stopSpeaking: () => {
+      ctx._ttsOnEnd = null;
+      if (window.VRXNative && typeof window.VRXNative.stopSpeaking === 'function') {
+        try { window.VRXNative.stopSpeaking(); } catch (_) {}
+      }
+      if ('speechSynthesis' in window) {
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+      }
     },
     launch: (id) => {
       if (!apps[id]) apps[id] = APP_FACTORIES[id](ctx);

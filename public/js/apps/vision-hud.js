@@ -53,13 +53,8 @@ export function createVisionHud(ctx) {
   let thumbImg = null;
 
   function speakAnswer() {
-    if (!answerText || !window.speechSynthesis) return;
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(answerText.slice(0, 320));
-      u.rate = 1.08;
-      window.speechSynthesis.speak(u);
-    } catch (_) {}
+    if (!answerText) return;
+    if (ctx.speak) ctx.speak(answerText.slice(0, 340), { lang: 'en-US', rate: 1.06 });
   }
 
   async function runScan(mode, customPrompt = '', label = 'Scanning…') {

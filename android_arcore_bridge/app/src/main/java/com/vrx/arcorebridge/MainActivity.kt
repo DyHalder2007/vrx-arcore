@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.AudioManager
 import android.net.Uri
@@ -21,11 +23,16 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
+import java.io.ByteArrayOutputStream
+import java.util.Locale
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -68,6 +75,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var session: Session? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
     private var installRequested = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     @Volatile private var userCameraEnabled = true
@@ -123,6 +132,35 @@ class MainActivity : AppCompatActivity() {
         } else {
             cb.onReceiveValue(null)
         }
+    }
+
+    private val photoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        Thread {
+            try {
+                var displayName = "Photo"
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) displayName = c.getString(0) ?: "Photo"
+                }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSide / sample > 2048) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return@Thread
+                val baos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+                bmp.recycle()
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                val dataUrl = "data:image/jpeg;base64,$b64"
+                val js = "window.__arcorePhotoPicked&&window.__arcorePhotoPicked(${JSONObject.quote(displayName)},${JSONObject.quote(dataUrl)});"
+                webView.post { webView.evaluateJavascript(js, null) }
+            } catch (_: Throwable) {}
+        }.start()
     }
 
     inner class NativeBridge {
@@ -232,6 +270,29 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun speakText(text: String, lang: String, rate: Float) {
+            runOnUiThread { speakNative(text, lang, rate) }
+        }
+
+        @JavascriptInterface
+        fun stopSpeaking() {
+            runOnUiThread { try { tts?.stop() } catch (_: Throwable) {} }
+        }
+
+        @JavascriptInterface
+        fun pickPhoto() {
+            runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "image/*"
+                    }
+                    photoPickerLauncher.launch(Intent.createChooser(intent, "Select Photo"))
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
         fun saveScreenshot(dataUrl: String): Boolean {
             return try {
                 val comma = dataUrl.indexOf(',')
@@ -259,6 +320,22 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemUi()
+
+        tts = TextToSpeech(this) { status ->
+            ttsReady = (status == TextToSpeech.SUCCESS)
+            if (ttsReady) {
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        webView.post { webView.evaluateJavascript("window.__arcoreTtsDone&&window.__arcoreTtsDone();", null) }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        webView.post { webView.evaluateJavascript("window.__arcoreTtsDone&&window.__arcoreTtsDone();", null) }
+                    }
+                })
+            }
+        }
 
         val root = FrameLayout(this)
 
@@ -563,10 +640,29 @@ class MainActivity : AppCompatActivity() {
         try { sr.destroy() } catch (_: Throwable) {}
     }
 
+    private fun speakNative(text: String, lang: String, rate: Float) {
+        val clean = text.trim()
+        if (clean.isEmpty() || !ttsReady || tts == null) {
+            webView.post { webView.evaluateJavascript("window.__arcoreTtsDone&&window.__arcoreTtsDone();", null) }
+            return
+        }
+        try {
+            val loc = if (lang.isNotBlank()) Locale.forLanguageTag(lang.trim()) else Locale.US
+            tts?.language = loc
+            tts?.setSpeechRate(rate.coerceIn(0.6f, 1.8f))
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "vrx_${System.currentTimeMillis()}")
+        } catch (_: Throwable) {
+            webView.post { webView.evaluateJavascript("window.__arcoreTtsDone&&window.__arcoreTtsDone();", null) }
+        }
+    }
+
     override fun onDestroy() {
         telemetryHandler.removeCallbacks(telemetryRunnable)
         VRXNotificationService.onNotification = null
         endNativeDictation()
+        try { tts?.stop(); tts?.shutdown() } catch (_: Throwable) {}
+        tts = null
+        ttsReady = false
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         handTracker.close()

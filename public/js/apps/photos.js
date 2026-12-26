@@ -128,16 +128,7 @@ export function createPhotosApp(ctx) {
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 36, 1), mat);
   group.add(screen);
 
-  // Hidden file picker for phone / laptop photos
-  const fileInput = document.createElement('input');
-  fileInput.type = 'file';
-  fileInput.accept = 'image/*';
-  fileInput.style.display = 'none';
-  document.body.appendChild(fileInput);
-  fileInput.addEventListener('change', () => {
-    const f = fileInput.files && fileInput.files[0];
-    if (!f) return;
-    const url = URL.createObjectURL(f);
+  function loadImageUrl(url, title, revoke = false) {
     const img = new Image();
     img.onload = () => {
       if (userTex) userTex.dispose();
@@ -148,15 +139,32 @@ export function createPhotosApp(ctx) {
       userTex.needsUpdate = true;
       mat.map = userTex;
       mat.needsUpdate = true;
-      currentTitle = f.name.replace(/\.[^.]+$/, '').slice(0, 34);
+      currentTitle = String(title || 'Photo').replace(/\.[^.]+$/, '').slice(0, 34);
       currentAspect = Math.max(0.5, Math.min(3.4, img.naturalWidth / Math.max(1, img.naturalHeight)));
       layout();
       bar.redraw();
-      URL.revokeObjectURL(url);
+      if (revoke) URL.revokeObjectURL(url);
       ctx.toast(`🖼️ Loaded ${currentTitle}`, 1600);
     };
     img.src = url;
+  }
+
+  // Hidden file picker fallback for non-APK browsers
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/*';
+  fileInput.style.display = 'none';
+  document.body.appendChild(fileInput);
+  fileInput.addEventListener('change', () => {
+    const f = fileInput.files && fileInput.files[0];
+    if (!f) return;
+    loadImageUrl(URL.createObjectURL(f), f.name, true);
   });
+
+  // Native Android photo picker callback (bypasses WebView user-gesture block on VR pinch)
+  ctx._onPhotoPicked = (name, dataUrl) => {
+    if (dataUrl) loadImageUrl(dataUrl, name, false);
+  };
 
   const bar = makeWindow(ctx, {
     w: 1.06, h: 0.14,
@@ -177,7 +185,13 @@ export function createPhotosApp(ctx) {
   const yRow = -0.022;
   const pickBtn = pillButton(ctx, {
     w: 0.175, h: 0.052, label: '📁 Pick Photo', accent: '#30d158',
-    onSelect: () => { fileInput.value = ''; fileInput.click(); },
+    onSelect: () => {
+      if (window.VRXNative && typeof window.VRXNative.pickPhoto === 'function') {
+        try { window.VRXNative.pickPhoto(); return; } catch (_) {}
+      }
+      fileInput.value = '';
+      fileInput.click();
+    },
   });
   pickBtn.position.set(-0.405, yRow, 0);
 

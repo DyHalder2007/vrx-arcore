@@ -36,7 +36,7 @@ export function createTranslatorApp(ctx) {
   let dstIdx = 0;
   let active = false;
   let continuous = true;
-  let autoSpeak = false;
+  let autoSpeak = true;
   let heardText = '';
   let translatedText = '';
   let lastMs = 0;
@@ -78,17 +78,15 @@ export function createTranslatorApp(ctx) {
   }
 
   function speakOut(text) {
-    if (!text || !window.speechSynthesis) return;
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = dstLang().speech;
-      u.rate = 1.08;
-      // Briefly pause mic while TTS speaks so it doesn't hear itself
-      if (active && ctx.stopDictation) ctx.stopDictation();
-      u.onend = () => { if (active && continuous) scheduleNextListen(220); };
-      window.speechSynthesis.speak(u);
-    } catch (_) {}
+    if (!text) return;
+    // Briefly pause mic while TTS speaks so it doesn't hear itself
+    if (active && ctx.stopDictation) ctx.stopDictation();
+    const resumeAfter = () => { if (active && continuous) scheduleNextListen(260); };
+    if (ctx.speak) {
+      ctx.speak(text, { lang: dstLang().speech, rate: 1.06, onEnd: resumeAfter });
+      return;
+    }
+    resumeAfter();
   }
 
   function scheduleNextListen(delayMs = 180) {

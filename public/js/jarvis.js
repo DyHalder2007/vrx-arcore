@@ -186,7 +186,8 @@ export class Jarvis {
   close() {
     clearTimeout(this.silence);
     if (this.rec && !this.wakeOnly) this.stopListening();
-    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    if (this.ctx.stopSpeaking) this.ctx.stopSpeaking();
+    else if ('speechSynthesis' in window) speechSynthesis.cancel();
     this.ctx.sound.duck(false);
     clearTimeout(this.speakGuard);
     this.state = 'idle';
@@ -248,10 +249,23 @@ export class Jarvis {
   }
 
   speakLocal(text, then) {
-    // The mic must be off while the phone talks: iOS otherwise plays speech quietly through
-    // the earpiece, and JARVIS would hear himself.
+    // The mic must be off while the phone talks: otherwise JARVIS would hear himself.
     this.stopListening();
-    if (!('speechSynthesis' in window) || !text) { this.afterSpeak(then); return; }
+    if (!text) { this.afterSpeak(then); return; }
+    if (this.ctx.speak) {
+      this.ctx.sound.duck(true);
+      clearTimeout(this.speakGuard);
+      let done = false;
+      const finish = () => { if (!done) { done = true; if (this.state === 'speaking') this.afterSpeak(then); } };
+      this.speakGuard = setTimeout(finish, 4000 + text.length * 100);
+      setTimeout(() => {
+        if (this.state === 'speaking' && this.reply === text) {
+          this.ctx.speak(text, { lang: 'en-GB', rate: 1.02, onEnd: finish });
+        }
+      }, 120);
+      return;
+    }
+    if (!('speechSynthesis' in window)) { this.afterSpeak(then); return; }
     speechSynthesis.cancel();
     // Lower the UI sounds under the voice so they don't crackle over it.
     this.ctx.sound.duck(true);

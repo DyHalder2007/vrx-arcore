@@ -17,9 +17,12 @@ void main(){
   vec2 uv = vUv;
   vec3 col;
   if (uHasVideo > 0.5) {
-    // letterbox: keep the film's own shape on the 16:9 screen
+    // Handle both Half-SBS (16:9 total) and Full-SBS (32:9 total) / Full-OU (16:18 total) cleanly
+    float eyeAspect = uAspect;
+    if (uStereo > 0.5 && uStereo < 1.5 && uAspect > 2.6) eyeAspect = uAspect * 0.5;
+    else if (uStereo >= 1.5 && uAspect < 1.1) eyeAspect = uAspect * 2.0;
     vec2 q = uv;
-    float a = uAspect / (16.0 / 9.0);
+    float a = eyeAspect / (16.0 / 9.0);
     if (a > 1.0) q.y = (uv.y - 0.5) * a + 0.5; else q.x = (uv.x - 0.5) / a + 0.5;
     float inside = step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
     vec2 sq = clamp(q, 0.0, 1.0);
@@ -64,14 +67,15 @@ export function createCinema(ctx) {
   // ---- the playlist ----
   let local3d = [];      // laptop movies3d/ library (streamed over Wi-Fi/USB)
   let nature = [];       // [{ id, name, file, author, license, source }]
-  let natureLoad = null;
-  const loadNature = () => natureLoad || (natureLoad = Promise.all([
+  let natureLoaded = false;
+  const loadNature = () => Promise.all([
     fetch('/movies3d/list').then((r) => (r.ok ? r.json() : [])).catch(() => []),
-    fetch('media/nature/playlist.json').then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    natureLoaded ? Promise.resolve(nature) : fetch('media/nature/playlist.json').then((r) => (r.ok ? r.json() : [])).catch(() => []),
   ]).then(([loc, nat]) => {
     local3d = Array.isArray(loc) ? loc : [];
     nature = Array.isArray(nat) ? nat : [];
-  }));
+    natureLoaded = true;
+  });
   const playlist = () => (ctx.video ? [{ id: 'user', name: ctx.videoName || 'Your video', user: true }] : []).concat(local3d, nature);
   let index = 0;
   let current = null;    // the playlist entry on screen
@@ -171,7 +175,7 @@ export function createCinema(ctx) {
     onClose: () => api.close(),
     draw: (c, W, H, u) => {
       const list = playlist();
-      const title = current ? current.name : natureLoad && !nature.length && !local3d.length && !ctx.video ? 'No films found' : 'Loading…';
+      const title = current ? current.name : natureLoaded && !nature.length && !local3d.length && !ctx.video ? 'No films found' : 'Loading…';
       c.fillStyle = '#fff';
       c.textBaseline = 'middle';
       c.font = font(700, fitText(c, title, 700, 2.4 * u, W * 0.42));
