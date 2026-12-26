@@ -173,15 +173,17 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setCameraActive(enabled: Boolean) {
             runOnUiThread {
+                if (userCameraEnabled == enabled) return@runOnUiThread
                 userCameraEnabled = enabled
-                renderer.passthroughEnabled = enabled
                 handTracker.enabled = enabled && userHandsEnabled
                 if (!enabled) {
+                    renderer.passthroughEnabled = false
+                    renderer.resetForResume()
                     try { glView.onPause() } catch (_: Throwable) {}
                     try { session?.pause() } catch (_: Throwable) {}
-                    glView.visibility = View.INVISIBLE
                 } else {
-                    glView.visibility = View.VISIBLE
+                    renderer.resetForResume()
+                    renderer.passthroughEnabled = true
                     if (session == null) {
                         ensureArCoreSession()
                     }
@@ -583,11 +585,13 @@ class MainActivity : AppCompatActivity() {
         telemetryHandler.removeCallbacks(telemetryRunnable)
         telemetryHandler.postDelayed(telemetryRunnable, 1500L)
         if (!userCameraEnabled) {
-            glView.visibility = View.INVISIBLE
+            renderer.passthroughEnabled = false
             return
         }
         if (!ensureArCoreSession()) return
         try {
+            renderer.resetForResume()
+            renderer.passthroughEnabled = true
             session?.resume()
             glView.onResume()
         } catch (_: Exception) {

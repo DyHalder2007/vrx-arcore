@@ -54,9 +54,21 @@ class StereoPassthroughRenderer(
     private var viewportH = 1
     private var lastPoseMs = 0L
     private var configuredSession: Session? = null
+    @Volatile private var needRebind = true
     private var lastRotation = -1
-    private var viewportDirty = true
-    private var uvReady = false
+    @Volatile private var viewportDirty = true
+    @Volatile private var uvReady = false
+    @Volatile private var warmupFrames = 0
+    @Volatile private var lastCameraTs = 0L
+
+    /** Call whenever ARCore session pauses/resumes or camera is toggled ON so stale frames never glitch. */
+    fun resetForResume() {
+        needRebind = true
+        viewportDirty = true
+        uvReady = false
+        warmupFrames = 0
+        lastCameraTs = 0L
+    }
 
     private val quadCoords: FloatBuffer = floatBufferOf(
         -1f, -1f,  1f, -1f,  -1f,  1f,  1f,  1f
@@ -135,9 +147,10 @@ class StereoPassthroughRenderer(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val session = getSession() ?: return
         try {
-            if (configuredSession !== session) {
+            if (needRebind || configuredSession !== session) {
                 session.setCameraTextureName(texId)
                 configuredSession = session
+                needRebind = false
                 viewportDirty = true
                 uvReady = false
             }
@@ -151,8 +164,14 @@ class StereoPassthroughRenderer(
             }
 
             val frame: Frame = session.update()
+            val ts = frame.timestamp
+            if (ts != 0L && ts != lastCameraTs) {
+                lastCameraTs = ts
+                if (warmupFrames < 3) warmupFrames++
+            }
 
-            if (passthroughEnabled) {
+            // Skip drawing uninitialized/stale OES texture on the first 2 frames after camera resume
+            if (passthroughEnabled && ts != 0L && warmupFrames >= 2) {
                 if (!uvReady || frame.hasDisplayGeometryChanged()) {
                     quadCoords.position(0)
                     texUv.position(0)
