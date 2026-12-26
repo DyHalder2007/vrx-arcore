@@ -79,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var ttsReady = false
     private var installRequested = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    @Volatile private var activeRefreshRate = 60f
     @Volatile private var userCameraEnabled = true
     @Volatile private var userHandsEnabled = true
     private val pendingPoseJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -255,6 +256,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun getDisplayRefreshRate(): Float = activeRefreshRate
+
+        @JavascriptInterface
         fun startDictation() {
             runOnUiThread { beginNativeDictation("") }
         }
@@ -319,6 +323,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        requestHighRefreshRate(90f)
         hideSystemUi()
 
         tts = TextToSpeech(this) { status ->
@@ -543,8 +548,36 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {}
     }
 
+    @Suppress("DEPRECATION")
+    private fun requestHighRefreshRate(targetHz: Float = 90f) {
+        try {
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+            if (disp != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val cur = disp.mode
+                val sameRes = disp.supportedModes.filter {
+                    it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight
+                }.ifEmpty { disp.supportedModes.toList() }
+                // Prefer an exact ~90 Hz mode; otherwise pick the lowest mode >= 88 Hz (e.g. 120 Hz) rather than 60 Hz
+                val near90 = sameRes.filter { it.refreshRate in 85f..96f }.minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) }
+                val highHz = sameRes.filter { it.refreshRate >= 88f }.minByOrNull { it.refreshRate }
+                val chosen = near90 ?: highHz ?: cur
+                val lp = window.attributes
+                lp.preferredDisplayModeId = chosen.modeId
+                lp.preferredRefreshRate = chosen.refreshRate
+                window.attributes = lp
+                activeRefreshRate = chosen.refreshRate
+            } else {
+                val lp = window.attributes
+                lp.preferredRefreshRate = targetHz
+                window.attributes = lp
+                activeRefreshRate = targetHz
+            }
+        } catch (_: Throwable) {}
+    }
+
     override fun onResume() {
         super.onResume()
+        requestHighRefreshRate(90f)
         hideSystemUi()
         VRXNotificationService.onNotification = { app, title, text ->
             val js = "window.__arcoreNotification&&window.__arcoreNotification(${JSONObject.quote(app)},${JSONObject.quote(title)},${JSONObject.quote(text)});"

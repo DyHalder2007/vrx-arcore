@@ -102,6 +102,7 @@ class OfflineCinemaActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        requestHighRefreshRate(90f)
         applyImmersiveFullscreen()
 
         stereoMode = prefs.getInt("mode", MODE_SBS)
@@ -561,8 +562,33 @@ class OfflineCinemaActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    @Suppress("DEPRECATION")
+    private fun requestHighRefreshRate(targetHz: Float = 90f) {
+        try {
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+            if (disp != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val cur = disp.mode
+                val sameRes = disp.supportedModes.filter {
+                    it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight
+                }.ifEmpty { disp.supportedModes.toList() }
+                val near90 = sameRes.filter { it.refreshRate in 85f..96f }.minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) }
+                val highHz = sameRes.filter { it.refreshRate >= 88f }.minByOrNull { it.refreshRate }
+                val chosen = near90 ?: highHz ?: cur
+                val lp = window.attributes
+                lp.preferredDisplayModeId = chosen.modeId
+                lp.preferredRefreshRate = chosen.refreshRate
+                window.attributes = lp
+            } else {
+                val lp = window.attributes
+                lp.preferredRefreshRate = targetHz
+                window.attributes = lp
+            }
+        } catch (_: Throwable) {}
+    }
+
     override fun onResume() {
         super.onResume()
+        requestHighRefreshRate(90f)
         applyImmersiveFullscreen()
         glView.onResume()
         uiHandler.post(progressRunnable)

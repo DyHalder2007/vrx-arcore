@@ -6,16 +6,18 @@ const id = `desktop-${Math.random().toString(36).slice(2, 10)}`;
 const log = (m) => { $('log').textContent = m; };
 
 const QUALITY_PRESETS = {
-  native: { label: 'Native Crisp 60fps', w: 3840, h: 2160, fps: 60, bitrate: 40_000_000, minKbps: 18000, startKbps: 32000, maxKbps: 40000 },
-  ultra:  { label: 'Ultra 60fps',        w: 2560, h: 1440, fps: 60, bitrate: 25_000_000, minKbps: 8000,  startKbps: 18000, maxKbps: 25000 },
-  sharp:  { label: 'Sharp 30fps',        w: 2560, h: 1440, fps: 30, bitrate: 18_000_000, minKbps: 6000,  startKbps: 14000, maxKbps: 18000 },
-  smooth: { label: '1080p 60fps',        w: 1920, h: 1080, fps: 60, bitrate: 16_000_000, minKbps: 5000,  startKbps: 12000, maxKbps: 16000 },
+  smooth90: { label: '1080p 90fps',        w: 1920, h: 1080, fps: 90, bitrate: 28_000_000, minKbps: 10000, startKbps: 22000, maxKbps: 28000 },
+  native90: { label: 'Native Crisp 90fps', w: 2560, h: 1440, fps: 90, bitrate: 42_000_000, minKbps: 18000, startKbps: 34000, maxKbps: 42000 },
+  native:   { label: 'Native Crisp 60fps', w: 3840, h: 2160, fps: 60, bitrate: 40_000_000, minKbps: 18000, startKbps: 32000, maxKbps: 40000 },
+  ultra:    { label: 'Ultra 60fps',        w: 2560, h: 1440, fps: 60, bitrate: 25_000_000, minKbps: 8000,  startKbps: 18000, maxKbps: 25000 },
+  sharp:    { label: 'Sharp 30fps',        w: 2560, h: 1440, fps: 30, bitrate: 18_000_000, minKbps: 6000,  startKbps: 14000, maxKbps: 18000 },
+  smooth:   { label: '1080p 60fps',        w: 1920, h: 1080, fps: 60, bitrate: 16_000_000, minKbps: 5000,  startKbps: 12000, maxKbps: 16000 },
 };
 
 const qualitySel = $('quality');
 const savedQ = localStorage.getItem('neoview.desktop.quality.v2');
 if (savedQ && QUALITY_PRESETS[savedQ]) qualitySel.value = savedQ;
-const getPreset = () => QUALITY_PRESETS[qualitySel.value] || QUALITY_PRESETS.native;
+const getPreset = () => QUALITY_PRESETS[qualitySel.value] || QUALITY_PRESETS.smooth90;
 
 let stream = null;
 const knownPhones = new Set(); // all connected headsets (for auto-opening the VR panel)

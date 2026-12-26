@@ -219,8 +219,8 @@ class StereoPassthroughRenderer(
                 }
             }
 
-            // Push true 6-DOF ARCore pose to WebView at up to ~60 Hz (zero String.format GC allocations)
-            if (now - lastPoseMs >= 16L) {
+            // Push true 6-DOF ARCore pose to WebView at up to ~90-100 Hz (zero String.format GC allocations)
+            if (now - lastPoseMs >= 10L) {
                 lastPoseMs = now
                 val cam = frame.camera
                 val pose = cam.pose
