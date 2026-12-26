@@ -1,7 +1,7 @@
 // NeoView: a spatial "OS" for a phone in a VR box.
 // Camera passthrough + stereo split screen + head tracking + immersive environments + gaze-driven apps.
 import * as THREE from 'three';
-import { Gaze, Toast, Sound, D2R, clamp, damp, TEX, updateAllPanelCurves, getManagedPanels } from './js/ui.js';
+import { Gaze, Toast, Sound, D2R, clamp, damp, TEX, updateAllPanelCurves, getManagedPanels, restorePanelLayout, clearSavedLayouts } from './js/ui.js';
 import { Hands } from './js/hands.js';
 import { Tracker } from './js/tracker.js';
 import { Environments, ENVIRONMENTS } from './js/environments.js';
@@ -26,6 +26,7 @@ import { createNotesApp } from './js/apps/notes.js';
 import { createPhotosApp } from './js/apps/photos.js';
 import { createVisionHud } from './js/apps/vision-hud.js';
 import { createTranslatorApp } from './js/apps/translator.js';
+import { createMindfulnessApp } from './js/apps/mindfulness.js';
 import { saveLayout, loadLayout, saveLastWorkspace, restoreLastWorkspace } from './js/layouts.js';
 import { Cast } from './js/cast.js';
 import { Jarvis, primeVoice } from './js/jarvis.js';
@@ -840,6 +841,7 @@ const APP_FACTORIES = {
   photos: createPhotosApp,
   vision: createVisionHud,
   translate: createTranslatorApp,
+  mindfulness: createMindfulnessApp,
 };
 
 // Immersion: 0 = your room (passthrough) … 1 = fully inside the environment.
@@ -1260,7 +1262,10 @@ function initThree() {
       }
     },
     launch: (id) => {
-      if (!apps[id]) apps[id] = APP_FACTORIES[id](ctx);
+      const firstCreate = !apps[id];
+      if (firstCreate) apps[id] = APP_FACTORIES[id](ctx);
+      const app = apps[id];
+      if (app && app.group && !app.group.userData.appId) app.group.userData.appId = id;
       // If this app was minimized, restore it directly instead of leaving it hidden
       for (let i = ctx.minimized.length - 1; i >= 0; i--) {
         if (ctx.minimized[i].id === id) {
@@ -1268,7 +1273,12 @@ function initThree() {
           return;
         }
       }
-      apps[id].open();
+      if (firstCreate && app && app.group) restorePanelLayout(ctx, id, app.group);
+      app.open();
+    },
+    clearSavedLayouts: () => {
+      clearSavedLayouts();
+      ctx.toast('Spatial window positions reset', 1500);
     },
     video: cinemaVideo, videoName: cinemaVideoName,
     importMobileVideo: () => {
@@ -1428,6 +1438,33 @@ const _wq = new THREE.Quaternion();
 const _size = new THREE.Vector2();
 const _handCam = { tanHalfV: 0.6, aspect: 1 };
 
+// Zero-overhead Bluetooth Gamepad / Controller support (visionOS style):
+// A/Cross = Gaze Click & Hold-to-Drag, B/Circle = Home View, Y/Triangle = Recenter, LB/RB = Immersion Dial.
+const _gpPrev = [false, false, false, false, false, false];
+function pollGamepad() {
+  if (!navigator.getGamepads) return;
+  const pads = navigator.getGamepads();
+  if (!pads) return;
+  let gp = null;
+  for (let i = 0; i < pads.length; i++) {
+    if (pads[i] && pads[i].connected) { gp = pads[i]; break; }
+  }
+  if (!gp || !gp.buttons) return;
+  const b = gp.buttons;
+  const aNow = !!(b[0] && b[0].pressed);
+  const bNow = !!(b[1] && b[1].pressed);
+  const yNow = !!(b[3] && b[3].pressed);
+  const lbNow = !!(b[4] && b[4].pressed);
+  const rbNow = !!(b[5] && b[5].pressed);
+  if (aNow && !_gpPrev[0]) gaze.pinchDown(null);
+  else if (!aNow && _gpPrev[0]) gaze.pinchUp(null);
+  if (bNow && !_gpPrev[1] && ctx && ctx.home) ctx.home.toggle();
+  if (yNow && !_gpPrev[3]) { recenter(); ctx && ctx.toast('Recentered', 1200); }
+  if (lbNow && !_gpPrev[4]) immersion.step(-1);
+  if (rbNow && !_gpPrev[5]) immersion.step(+1);
+  _gpPrev[0] = aNow; _gpPrev[1] = bNow; _gpPrev[3] = yNow; _gpPrev[4] = lbNow; _gpPrev[5] = rbNow;
+}
+
 let frameNo = 0;      // counts frames (the transparent sort caches distances per frame)
 function loop(now) {
   frameNo++;
@@ -1466,6 +1503,7 @@ function loop(now) {
     needRecenter = false;
   }
   updateFollow(dt);
+  pollGamepad();
   announceCamera();
   if (bootAt && now > bootAt) { bootAt = 0; if (!ctx.home.isOpen) ctx.home.open(); }
 

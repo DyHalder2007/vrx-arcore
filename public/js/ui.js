@@ -35,22 +35,73 @@ export function fitText(ctx, text, weight, sizePx, maxW) {
   return s;
 }
 
-// The frosted-glass look used by every panel.
-export function drawGlass(ctx, W, H, r, { tint = [30, 34, 48], alpha = 0.8, border = 0.22 } = {}) {
-  roundRect(ctx, 1, 1, W - 2, H - 2, r);
+// Cached 64x64 subtle frosted micro-grain texture (created once, zero runtime cost).
+let _frostNoisePattern = null;
+function getFrostNoise(ctx) {
+  if (!_frostNoisePattern) {
+    const nc = document.createElement('canvas');
+    nc.width = 64;
+    nc.height = 64;
+    const nctx = nc.getContext('2d');
+    const img = nctx.createImageData(64, 64);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+      const bright = v > 0 ? 255 : 0;
+      d[i] = bright; d[i + 1] = bright; d[i + 2] = bright;
+      d[i + 3] = 7;
+    }
+    nctx.putImageData(img, 0, 0);
+    _frostNoisePattern = ctx.createPattern(nc, 'repeat');
+  }
+  return _frostNoisePattern;
+}
+
+// Authentic visionOS frosted glass: layered depth fill, subtle noise grain, top specular bevel,
+// and diagonal luminous gradient rim border.
+export function drawGlass(ctx, W, H, r, { tint = [28, 32, 46], alpha = 0.78, border = 0.34 } = {}) {
+  ctx.save();
+  roundRect(ctx, 2, 2, W - 4, H - 4, r);
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, `rgba(${tint[0] + 22}, ${tint[1] + 24}, ${tint[2] + 30}, ${alpha})`);
-  g.addColorStop(1, `rgba(${tint[0]}, ${tint[1]}, ${tint[2]}, ${alpha})`);
+  g.addColorStop(0, `rgba(${tint[0] + 28}, ${tint[1] + 30}, ${tint[2] + 38}, ${alpha})`);
+  g.addColorStop(0.55, `rgba(${tint[0] + 10}, ${tint[1] + 12}, ${tint[2] + 18}, ${alpha})`);
+  g.addColorStop(1, `rgba(${Math.max(0, tint[0] - 4)}, ${Math.max(0, tint[1] - 4)}, ${Math.max(0, tint[2] - 2)}, ${Math.min(0.95, alpha + 0.06)})`);
   ctx.fillStyle = g;
   ctx.fill();
+
+  // Clip interior for sheen, frosted grain, and top specular highlight
+  ctx.clip();
   const sheen = ctx.createLinearGradient(0, 0, W, H);
-  sheen.addColorStop(0, 'rgba(255,255,255,0.10)');
-  sheen.addColorStop(0.45, 'rgba(255,255,255,0.02)');
-  sheen.addColorStop(1, 'rgba(255,255,255,0.05)');
+  sheen.addColorStop(0, 'rgba(255,255,255,0.14)');
+  sheen.addColorStop(0.35, 'rgba(255,255,255,0.03)');
+  sheen.addColorStop(0.75, 'rgba(180,215,255,0.02)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0.08)');
   ctx.fillStyle = sheen;
-  ctx.fill();
-  ctx.lineWidth = Math.max(2, W / 400);
-  ctx.strokeStyle = `rgba(255,255,255,${border})`;
+  ctx.fillRect(0, 0, W, H);
+
+  const noise = getFrostNoise(ctx);
+  if (noise) {
+    ctx.fillStyle = noise;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Subtle inner top-edge glass bevel
+  const topGlow = ctx.createLinearGradient(0, 0, 0, Math.min(H * 0.16, 48));
+  topGlow.addColorStop(0, 'rgba(255,255,255,0.16)');
+  topGlow.addColorStop(1, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = topGlow;
+  ctx.fillRect(0, 0, W, Math.min(H * 0.16, 48));
+  ctx.restore();
+
+  // Signature visionOS diagonal luminous gradient border
+  roundRect(ctx, 2, 2, W - 4, H - 4, r);
+  const rim = ctx.createLinearGradient(0, 0, W, H);
+  rim.addColorStop(0, `rgba(255,255,255,${Math.min(0.75, border + 0.24)})`);
+  rim.addColorStop(0.38, `rgba(210,235,255,${border * 0.45})`);
+  rim.addColorStop(0.72, `rgba(170,210,255,${border * 0.35})`);
+  rim.addColorStop(1, `rgba(255,255,255,${Math.min(0.6, border + 0.12)})`);
+  ctx.lineWidth = Math.max(2.2, W / 360);
+  ctx.strokeStyle = rim;
   ctx.stroke();
 }
 
@@ -127,12 +178,49 @@ const _pinCam = new THREE.Vector3();
 const _pinObj = new THREE.Vector3();
 const _pinDir = new THREE.Vector3();
 
+// Spatial Window Persistence (remember pinned 3D positions/scales across sessions).
+const LAYOUT_KEY = 'vrx_spatial_layout_v1';
+function readLayouts() {
+  try { return JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}'); } catch { return {}; }
+}
+export function savePanelLayout(id, owner) {
+  if (!id || !owner) return;
+  try {
+    const all = readLayouts();
+    all[id] = {
+      p: [owner.position.x, owner.position.y, owner.position.z],
+      r: [owner.rotation.x, owner.rotation.y, owner.rotation.z],
+      s: owner.scale.x || 1,
+    };
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(all));
+  } catch (_) {}
+}
+export function restorePanelLayout(ctx, id, owner) {
+  if (!id || !owner) return false;
+  const rec = readLayouts()[id];
+  if (!rec || !Array.isArray(rec.p) || !Array.isArray(rec.r)) return false;
+  if (ctx && ctx.scene && owner.parent && owner.parent !== ctx.scene) {
+    ctx.scene.attach(owner);
+  }
+  owner.position.set(rec.p[0], rec.p[1], rec.p[2]);
+  owner.rotation.set(rec.r[0], rec.r[1], rec.r[2]);
+  if (typeof rec.s === 'number' && rec.s > 0.35 && rec.s < 2.6) owner.scale.setScalar(rec.s);
+  owner.userData.userPlaced = true;
+  return true;
+}
+export function clearSavedLayouts() {
+  try { localStorage.removeItem(LAYOUT_KEY); } catch (_) {}
+}
+
 // Lock a panel in fixed room space (ctx.scene) so turning your head or Follow mode never moves it.
 export function pinPanelInWorld(ctx, owner) {
   if (!owner) return;
   owner.userData.userPlaced = true;
   if (ctx && ctx.scene && owner.parent && owner.parent !== ctx.scene) {
     ctx.scene.attach(owner);
+  }
+  if (owner.userData && owner.userData.appId) {
+    savePanelLayout(owner.userData.appId, owner);
   }
 }
 
@@ -919,21 +1007,21 @@ export function makeOrnament(ctx, owner, { y, onClose, scale = 1 }) {
   depthBar.position.x = 0.115;
   g.add(depthBar);
 
-  // 1-Hand visionOS Corner Resize handle: pinch & slide right -> larger, left -> smaller.
+  // 1-Hand visionOS Curved Corner Resize Arc: pinch & slide right -> larger, left -> smaller.
   const resizeBtn = makeButton(ctx, {
-    w: 0.052, h: 0.036, grow: 0.16, lift: 0.005,
+    w: 0.056, h: 0.044, grow: 0.18, lift: 0.008,
     draw: (c, W, H) => {
-      roundRect(c, W * 0.08, H * 0.16, W * 0.84, H * 0.68, H * 0.34);
-      c.fillStyle = 'rgba(255, 255, 255, 0.22)';
-      c.fill();
-      c.lineWidth = 1.6;
-      c.strokeStyle = 'rgba(255,255,255,0.75)';
+      c.save();
+      c.lineCap = 'round';
+      c.lineWidth = Math.max(4, H * 0.16);
+      c.strokeStyle = 'rgba(255,255,255,0.88)';
+      c.shadowColor = 'rgba(130,220,255,0.75)';
+      c.shadowBlur = H * 0.22;
+      // Signature visionOS curved bottom-right corner arc
+      c.beginPath();
+      c.arc(W * 0.34, H * 0.34, Math.min(W, H) * 0.44, 0.05 * Math.PI, 0.48 * Math.PI);
       c.stroke();
-      c.fillStyle = '#fff';
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.font = font(700, H * 0.44);
-      c.fillText('⤢', W / 2, H / 2 + 0.5);
+      c.restore();
     },
     onSelect: () => {
       ctx.gaze.startResizeSlide(owner, {
@@ -944,7 +1032,7 @@ export function makeOrnament(ctx, owner, { y, onClose, scale = 1 }) {
       });
     },
   });
-  resizeBtn.position.x = 0.215;
+  resizeBtn.position.set(0.22, 0.004, 0);
   g.add(resizeBtn);
 
   // Minimize button (yellow glass circle with '-') -> sends panel to the Minimized Panels bar

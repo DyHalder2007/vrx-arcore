@@ -12,6 +12,7 @@ export const APPS = [
   { id: 'vision', name: 'Look & Ask', tint: '#0a4a6e', line: '#7ef3ff' },
   { id: 'translate', name: 'Translate', tint: '#1b8a5a', line: '#b8ffdf' },
   { id: 'environments', name: 'Environments', tint: '#2f7cf6' },
+  { id: 'mindfulness', name: 'Mindfulness', tint: '#0d9488', line: '#99f6e4' },
   { id: 'cinema', name: 'Cinema', tint: '#f2464f' },
   { id: 'photos', name: 'Photos', tint: '#ff9500' },
   { id: 'planets', name: 'Planets', tint: '#7d5cf0' },
@@ -30,20 +31,50 @@ export const APPS = [
   { id: 'jarvis', name: 'JARVIS', tint: '#0b2a3a', line: '#7ff3ff' },
 ];
 
-// Round app icon: soft vertical tint, hairline rim, white glyph.
-export function drawAppIcon(c, W, H, app) {
-  const R = W / 2 - 3;
+// Layer 1 of visionOS 3D Icon: glossy tinted circular disc with diagonal specular rim & inner sheen.
+function drawAppIconBack(c, W, H, app) {
+  const R = W / 2 - 6;
   c.beginPath();
   c.arc(W / 2, H / 2, R, 0, Math.PI * 2);
   const g = c.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, shade(app.tint, 0.14));
-  g.addColorStop(1, shade(app.tint, -0.12));
+  g.addColorStop(0, shade(app.tint, 0.22));
+  g.addColorStop(0.55, app.tint);
+  g.addColorStop(1, shade(app.tint, -0.18));
   c.fillStyle = g;
   c.fill();
-  c.lineWidth = Math.max(1.5, W * 0.01);
-  c.strokeStyle = 'rgba(255,255,255,0.28)';
+
+  // Top-left glass specular highlight
+  const spec = c.createRadialGradient(W * 0.34, H * 0.28, R * 0.05, W * 0.45, H * 0.45, R);
+  spec.addColorStop(0, 'rgba(255,255,255,0.28)');
+  spec.addColorStop(0.5, 'rgba(255,255,255,0.04)');
+  spec.addColorStop(1, 'rgba(0,0,0,0.08)');
+  c.fillStyle = spec;
+  c.fill();
+
+  // Diagonal luminous border
+  const rim = c.createLinearGradient(0, 0, W, H);
+  rim.addColorStop(0, 'rgba(255,255,255,0.62)');
+  rim.addColorStop(0.5, 'rgba(255,255,255,0.16)');
+  rim.addColorStop(1, 'rgba(255,255,255,0.42)');
+  c.lineWidth = Math.max(2, W * 0.015);
+  c.strokeStyle = rim;
   c.stroke();
-  drawIcon(c, app.id, W / 2, H / 2, W * 0.46, { color: app.line || '#fff', weight: 1.7 });
+}
+
+// Layer 2 of visionOS 3D Icon: floating foreground glyph with colored drop shadow.
+function drawAppIconFront(c, W, H, app) {
+  c.save();
+  c.shadowColor = shade(app.tint, -0.45);
+  c.shadowBlur = W * 0.09;
+  c.shadowOffsetY = W * 0.03;
+  drawIcon(c, app.id, W / 2, H / 2, W * 0.47, { color: app.line || '#fff', weight: 1.85 });
+  c.restore();
+}
+
+// Combined 2D icon helper (used by other modules like minimized bar if needed).
+export function drawAppIcon(c, W, H, app) {
+  drawAppIconBack(c, W, H, app);
+  drawAppIconFront(c, W, H, app);
 }
 
 // Lighten (k > 0) or darken (k < 0) a #rrggbb colour.
@@ -68,7 +99,7 @@ export function createHome(ctx) {
   const presence = new Presence(group);
 
   const header = canvasPlane(0.7, 0.12, null, { ppm: 900 });
-  header.position.y = 0.33;
+  header.position.y = 0.42;
   group.add(header);
   let lastMinute = -1;
   function drawHeader() {
@@ -85,51 +116,65 @@ export function createHome(ctx) {
     });
   }
 
+  // 3 balanced visionOS rows (7 + 7 + 7 = 21 apps) with true 3D two-layer depth icons
   const icons = [];
-  const rows = [APPS.slice(0, 10), APPS.slice(10)];
+  const rows = [APPS.slice(0, 7), APPS.slice(7, 14), APPS.slice(14)];
+  const rowY = [0.22, -0.02, -0.26];
   rows.forEach((row, r) => {
     row.forEach((app, i) => {
-      const x = (i - (row.length - 1) / 2) * 0.166;
-      const y = r === 0 ? 0.1 : -0.17;
+      const x = (i - (row.length - 1) / 2) * 0.185;
+      const y = rowY[r];
       const holder = new THREE.Group();
       const a = x / DIST;
       holder.position.set(x, y, DIST * (1 - Math.cos(a)));
       holder.rotation.y = -a;
       group.add(holder);
 
-      const face = canvasPlane(0.15, 0.15, null, { ppm: 1400 });
-      face.userData.redraw((c, W, H) => drawAppIcon(c, W, H, app));
+      // Layer 1: Background glass disc
+      const face = canvasPlane(0.148, 0.148, null, { ppm: 1200 });
+      face.userData.redraw((c, W, H) => drawAppIconBack(c, W, H, app));
       holder.add(face);
+
+      // Layer 2: Floating foreground glyph (physically separates in Z-depth on gaze hover!)
+      const glyphLayer = canvasPlane(0.148, 0.148, null, { ppm: 1200 });
+      glyphLayer.userData.redraw((c, W, H) => drawAppIconFront(c, W, H, app));
+      glyphLayer.position.z = 0.008;
+      holder.add(glyphLayer);
 
       const label = canvasPlane(0.22, 0.035, (c, W, H) => {
         c.textAlign = 'center';
         c.textBaseline = 'middle';
         c.fillStyle = '#fff';
-        c.shadowColor = 'rgba(0,0,0,0.7)';
-        c.shadowBlur = H * 0.25;
+        c.shadowColor = 'rgba(0,0,0,0.75)';
+        c.shadowBlur = H * 0.28;
         fitText(c, app.name, 600, H * 0.62, W);
         c.fillText(app.name, W / 2, H / 2);
-      }, { ppm: 1400 });
-      label.position.y = -0.105;
-      label.material.color.setScalar(0.78);
+      }, { ppm: 1300 });
+      label.position.y = -0.102;
+      label.material.color.setScalar(0.8);
       holder.add(label);
 
       ctx.gaze.add(face, {
         onSelect: () => { close(); ctx.launch(app.id); },
         onHover: (k) => {
-          face.scale.setScalar(1 + 0.12 * k);
-          face.position.z = 0.04 * k;
-          face.material.color.setScalar(1 + 0.25 * k);
-          label.material.color.setScalar(0.78 + 0.22 * k);
-          label.position.y = -0.105 - 0.01 * k;
+          face.scale.setScalar(1 + 0.11 * k);
+          face.position.z = 0.024 * k;
+          face.material.color.setScalar(1 + 0.22 * k);
+          // Foreground symbol pops forward an extra +2.4 cm for true visionOS 3D parallax!
+          glyphLayer.scale.setScalar(1 + 0.15 * k);
+          glyphLayer.position.z = 0.008 + 0.048 * k;
+          glyphLayer.material.color.setScalar(1 + 0.28 * k);
+          label.material.color.setScalar(0.8 + 0.2 * k);
+          label.position.y = -0.102 - 0.012 * k;
+          label.position.z = 0.018 * k;
         },
       });
-      icons.push({ holder, delay: icons.length * 0.045 });
+      icons.push({ holder, delay: icons.length * 0.035 });
     });
   });
 
   const closeHome = closeButton(ctx, { size: 0.056, onSelect: () => close() });
-  closeHome.position.set(0, -0.34, 0.01);
+  closeHome.position.set(0, -0.42, 0.01);
   group.add(closeHome);
 
   let t0 = 0;

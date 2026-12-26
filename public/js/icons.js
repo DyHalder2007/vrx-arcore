@@ -91,6 +91,18 @@ const ICONS = {
     circle(c, 12, 8, 1.8);
     s(c, 'M4.5 20.5h15');
   },
+  mindfulness: (c) => {
+    circle(c, 12, 12, 2.2);
+    for (let i = 0; i < 6; i++) {
+      c.save();
+      c.translate(12, 12);
+      c.rotate((i * Math.PI) / 3);
+      c.beginPath();
+      c.ellipse(0, -5.2, 2.4, 4.2, 0, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    }
+  },
 };
 
 export const ICON_NAMES = Object.keys(ICONS);
