@@ -750,8 +750,13 @@ async function setCamera(on) {
       arcoreState.arcoreAlignPending = true;
       arcoreState.arcorePosAlignPending = true;
       arcoreState.waitingFreshPose = true;
+      // Camera ON: start slightly below native DPR for constant locked 60 FPS
       quality.last = null;
       quality.good = 0;
+      if (quality.pr !== _camStartPr) {
+        quality.pr = _camStartPr;
+        if (renderer) renderer.setPixelRatio(_camStartPr);
+      }
     } else {
       arcoreState.gyroYawPending = true;
       arcoreState.arcoreAlignPending = false;
@@ -871,34 +876,38 @@ let eyeRT = null, distortScene, distortMat;
 // whenever the frame rate drops, raised again when there's headroom. If a lower resolution
 // doesn't make it faster (e.g. Low Power Mode caps Safari at 30 fps), it goes back up.
 // ARCore App mode: 100% full native resolution when Camera OFF (locked 90 FPS); when Camera ON
-// (capped at 60 Hz), gently trims by 0.10 steps with a high sharpness floor (>=78% native) to hold 60 FPS.
+// (capped at 60 Hz), starts slightly below native (~76% DPR, capped at ~82%) and trims down to
+// >=65% native if needed to hold a rock-solid constant 60 FPS.
 const _rawDpr = Math.max(window.devicePixelRatio || 2, 1);
 const _maxPr = ARCORE_MODE ? Math.min(_rawDpr, 3.0) : Math.min(_rawDpr, 2.5);
-const _startPr = ARCORE_MODE ? _maxPr : Math.min(_maxPr, 2.0);
+const _camMaxPr = ARCORE_MODE ? Math.max(1.85, +(_maxPr * 0.82).toFixed(2)) : _maxPr;
+const _camStartPr = ARCORE_MODE ? Math.max(1.75, +(_maxPr * 0.76).toFixed(2)) : Math.min(_maxPr, 2.0);
+const _startPr = ARCORE_MODE ? _camStartPr : Math.min(_maxPr, 2.0);
 const _stepPr = ARCORE_MODE ? 0.10 : 0.15;
 const quality = {
   targetFps: 60,
   max: _maxPr,
-  min: ARCORE_MODE ? Math.max(1.85, +(_maxPr * 0.78).toFixed(2)) : Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
+  min: ARCORE_MODE ? Math.max(1.50, +(_maxPr * 0.65).toFixed(2)) : Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
   pr: _startPr,
   good: 0,
   lockUntil: 0,
   last: null, // { fpsBefore, at }
   step(fps, now) {
-    let next = this.pr;
+    const capMax = (ARCORE_MODE && cameraEnabled) ? _camMaxPr : this.max;
+    let next = Math.min(this.pr, capMax);
     if (this.last) {
       if (now - this.last.at > 2000) {
-        if (fps < this.last.fpsBefore + 2) { next = Math.min(this.max, +(this.pr + _stepPr).toFixed(2)); this.lockUntil = now + 25000; }
+        if (fps < this.last.fpsBefore + 2) { next = Math.min(capMax, +(this.pr + _stepPr).toFixed(2)); this.lockUntil = now + 25000; }
         else this.noRaiseUntil = now + 10000;
         this.last = null;
       }
-    } else if (fps < 55 && now > this.lockUntil && this.pr > this.min) {
+    } else if (fps < 57 && now > this.lockUntil && this.pr > this.min) {
       this.last = { fpsBefore: fps, at: now };
       next = Math.max(this.min, +(this.pr - _stepPr).toFixed(2));
       this.good = 0;
-    } else if (fps >= 58) {
+    } else if (fps >= 59) {
       this.good++;
-      if (this.good >= 2 && this.pr < this.max && now > (this.noRaiseUntil || 0)) { next = Math.min(this.max, +(this.pr + _stepPr).toFixed(2)); this.good = 0; }
+      if (this.good >= 3 && this.pr < capMax && now > (this.noRaiseUntil || 0)) { next = Math.min(capMax, +(this.pr + _stepPr).toFixed(2)); this.good = 0; }
     } else {
       this.good = 0;
     }
@@ -965,6 +974,7 @@ const immersion = {
   },
 };
 
+let _arcoreFullImmersion = false;
 let blackout = 0;
 let transition = null;
 let dim = 0;
@@ -1789,6 +1799,15 @@ function loop(now, xrFrame = null) {
     }
   }
   immersion.value = Math.abs(immersion.target - immersion.value) < 0.002 ? immersion.target : damp(immersion.value, immersion.target, 2.2, dt);
+  if (ARCORE_MODE) {
+    const fullImm = immersion.value >= 0.999;
+    if (fullImm !== _arcoreFullImmersion) {
+      _arcoreFullImmersion = fullImm;
+      if (window.VRXNative && typeof window.VRXNative.setFullImmersion === 'function') {
+        try { window.VRXNative.setFullImmersion(fullImm); } catch (_) {}
+      }
+    }
+  }
   overlayMat.opacity = Math.max(blackout, dim);
 
   // Stage 3 UDP tracker + hands.
@@ -1828,7 +1847,7 @@ function loop(now, xrFrame = null) {
   const directPortrait = !!(isWebXR && xrOut && xrOut.directPortrait);
   const clearW = directPortrait ? xrOut.xrW : W;
   const clearH = directPortrait ? xrOut.xrH : H;
-  const clearAlpha = ((ARCORE_MODE && cameraEnabled) || (isWebXR && cameraEnabled && !xrInfo.hasCamera && immersion.value < 0.999)) ? 0 : 1;
+  const clearAlpha = ((ARCORE_MODE && cameraEnabled && immersion.value < 0.999) || (isWebXR && cameraEnabled && !xrInfo.hasCamera && immersion.value < 0.999)) ? 0 : 1;
   renderer.setRenderTarget(outTarget);
   renderer.setScissorTest(true);
   renderer.setViewport(0, 0, clearW, clearH);

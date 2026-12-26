@@ -82,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var activeRefreshRate = 90f
     @Volatile private var userCameraEnabled = true
     @Volatile private var userHandsEnabled = true
+    @Volatile private var fullImmersion = false
     private val pendingPoseJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val pendingHandsJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val pendingWallHitJs = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -167,7 +168,27 @@ class MainActivity : AppCompatActivity() {
     inner class NativeBridge {
         @JavascriptInterface
         fun setPassthrough(enabled: Boolean) {
-            renderer.passthroughEnabled = enabled
+            renderer.passthroughEnabled = enabled && !fullImmersion
+        }
+
+        @JavascriptInterface
+        fun setFullImmersion(full: Boolean) {
+            runOnUiThread {
+                if (fullImmersion == full) return@runOnUiThread
+                fullImmersion = full
+                if (!userCameraEnabled) return@runOnUiThread
+                renderer.cameraRunning = true
+                renderer.passthroughEnabled = !full
+                val s = session ?: return@runOnUiThread
+                try {
+                    glView.onPause()
+                    s.pause()
+                    applySessionProfile(s, full)
+                    renderer.resetForResume()
+                    s.resume()
+                    glView.onResume()
+                } catch (_: Throwable) {}
+            }
         }
 
         @JavascriptInterface
@@ -177,6 +198,7 @@ class MainActivity : AppCompatActivity() {
                 userCameraEnabled = enabled
                 handTracker.enabled = enabled && userHandsEnabled
                 if (!enabled) {
+                    renderer.cameraRunning = false
                     renderer.passthroughEnabled = false
                     renderer.resetForResume()
                     try { glView.onPause() } catch (_: Throwable) {}
@@ -187,9 +209,12 @@ class MainActivity : AppCompatActivity() {
                     // Camera ON: cap display cleanly to 60 Hz so passthrough + 6-DOF stays locked at 60 FPS
                     lockDisplayRefreshRate(60f)
                     renderer.resetForResume()
-                    renderer.passthroughEnabled = true
+                    renderer.cameraRunning = true
+                    renderer.passthroughEnabled = !fullImmersion
                     if (session == null) {
                         ensureArCoreSession()
+                    } else {
+                        try { applySessionProfile(session!!, fullImmersion) } catch (_: Throwable) {}
                     }
                     try { session?.resume() } catch (_: Throwable) {}
                     try { glView.onResume() } catch (_: Throwable) {}
@@ -507,25 +532,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 ArCoreApk.InstallStatus.INSTALLED -> {
                     session = Session(this).apply {
-                        // Highest GPU camera resolution (crisp 1080p passthrough) + lowest CPU image size (fast tracking & hand input)
-                        val filter60 = CameraConfigFilter(this).apply {
-                            targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60)
-                        }
-                        val configs = getSupportedCameraConfigs(filter60).ifEmpty {
-                            getSupportedCameraConfigs(CameraConfigFilter(this))
-                        }
-                        val best = configs.sortedWith(
-                            compareByDescending<CameraConfig> { it.textureSize.width * it.textureSize.height }
-                                .thenBy { it.imageSize.width * it.imageSize.height }
-                        ).firstOrNull()
-                        if (best != null) cameraConfig = best
-
-                        configure(Config(this).apply {
-                            focusMode = Config.FocusMode.AUTO
-                            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                            // Vertical-only plane finding enables native wall-stick with minimal CPU cost
-                            planeFindingMode = Config.PlaneFindingMode.VERTICAL
-                        })
+                        applySessionProfile(this, fullImmersion)
                     }
                     true
                 }
@@ -534,6 +541,46 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "ARCore unavailable: ${e.message}", Toast.LENGTH_LONG).show()
             false
         }
+    }
+
+    /**
+     * Configures ARCore camera resolution & plane finding for the active mode:
+     * - handOnlyLowRes = true (100% Immersion): lowest GPU texture + lowest CPU image + planes OFF (hand tracking & 6-DOF only).
+     * - handOnlyLowRes = false (Passthrough): balanced 720p-class 60 FPS GPU texture + lowest CPU image for locked 60 FPS.
+     */
+    private fun applySessionProfile(s: Session, handOnlyLowRes: Boolean) {
+        val filter60 = CameraConfigFilter(s).apply {
+            targetFps = EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_60)
+        }
+        val configs = s.getSupportedCameraConfigs(filter60).ifEmpty {
+            s.getSupportedCameraConfigs(CameraConfigFilter(s))
+        }
+        val chosen = if (handOnlyLowRes) {
+            configs.sortedWith(
+                compareBy<CameraConfig> { it.textureSize.width * it.textureSize.height }
+                    .thenBy { it.imageSize.width * it.imageSize.height }
+            ).firstOrNull()
+        } else {
+            val balanced = configs.filter { it.textureSize.width * it.textureSize.height <= 1280 * 720 }
+            (if (balanced.isNotEmpty()) {
+                balanced.sortedWith(
+                    compareByDescending<CameraConfig> { it.textureSize.width * it.textureSize.height }
+                        .thenBy { it.imageSize.width * it.imageSize.height }
+                )
+            } else {
+                configs.sortedWith(
+                    compareBy<CameraConfig> { it.textureSize.width * it.textureSize.height }
+                        .thenBy { it.imageSize.width * it.imageSize.height }
+                )
+            }).firstOrNull()
+        }
+        if (chosen != null) s.cameraConfig = chosen
+
+        s.configure(Config(s).apply {
+            focusMode = Config.FocusMode.AUTO
+            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+            planeFindingMode = if (handOnlyLowRes) Config.PlaneFindingMode.DISABLED else Config.PlaneFindingMode.VERTICAL
+        })
     }
 
     @Suppress("DEPRECATION")
@@ -604,13 +651,15 @@ class MainActivity : AppCompatActivity() {
         telemetryHandler.removeCallbacks(telemetryRunnable)
         telemetryHandler.postDelayed(telemetryRunnable, 1500L)
         if (!userCameraEnabled) {
+            renderer.cameraRunning = false
             renderer.passthroughEnabled = false
             return
         }
         if (!ensureArCoreSession()) return
         try {
             renderer.resetForResume()
-            renderer.passthroughEnabled = true
+            renderer.cameraRunning = true
+            renderer.passthroughEnabled = !fullImmersion
             session?.resume()
             glView.onResume()
         } catch (_: Exception) {

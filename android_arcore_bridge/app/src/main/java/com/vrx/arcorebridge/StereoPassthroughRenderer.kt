@@ -33,6 +33,10 @@ class StereoPassthroughRenderer(
     @Volatile
     var passthroughEnabled: Boolean = true
 
+    /** True whenever Camera is ON (stays true at 100% immersion so hand tracking & 6-DOF keep running). */
+    @Volatile
+    var cameraRunning: Boolean = true
+
     @Volatile
     var cameraScale: Float = 1.0f
 
@@ -230,8 +234,9 @@ class StereoPassthroughRenderer(
             }
 
             // Feed ARCore CPU camera image to native MediaPipe hand tracker on background thread
+            // Runs whenever cameraRunning is true (even at 100% immersion when passthrough video is skipped).
             val now = System.currentTimeMillis()
-            if (passthroughEnabled && handTracker != null && handTracker.canAcceptFrame(now)) {
+            if (cameraRunning && handTracker != null && handTracker.canAcceptFrame(now)) {
                 try {
                     val camImg = frame.acquireCameraImage()
                     try {
