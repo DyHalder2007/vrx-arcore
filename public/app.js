@@ -49,13 +49,20 @@ function quatYaw(q) {
   _yawV.set(0, 0, -1).applyQuaternion(q);
   return Math.atan2(-_yawV.x, -_yawV.z);
 }
+const _tmpRawPos = new THREE.Vector3();
+const _tmpRawQuat = new THREE.Quaternion();
 const arcoreState = {
   active: false,
   tracking: false,
+  wasTracking: false,
   hasPose: false,
+  hasGoodPose: false,
+  lastPoseMs: 0,
   fovY: 0,
   rawPos: new THREE.Vector3(),
   rawQuat: new THREE.Quaternion(),
+  lastGoodPos: new THREE.Vector3(),
+  lastGoodQuat: new THREE.Quaternion(),
   originPos: new THREE.Vector3(),
   posOffset: new THREE.Vector3(),
   savedPos: new THREE.Vector3(),
@@ -76,11 +83,47 @@ const arcoreState = {
   wallTime: 0,
 };
 window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
+  const nowMs = performance.now();
   arcoreState.active = true;
-  arcoreState.tracking = !!tracking;
-  arcoreState.rawPos.set(tx, ty, tz);
-  arcoreState.rawQuat.set(qx, qy, qz, qw);
+  const isTracking = !!tracking;
+  arcoreState.tracking = isTracking;
   if (fovY > 15 && fovY < 130) arcoreState.fovY = fovY;
+
+  const qLenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+  if (qLenSq < 0.25) return; // ignore invalid/zeroed quaternion during pause/resume
+  _tmpRawPos.set(tx, ty, tz);
+  _tmpRawQuat.set(qx, qy, qz, qw).normalize();
+
+  // When ARCore temporarily loses tracking, freeze position so panels never jump to (0,0,0).
+  if (!isTracking && arcoreState.hasGoodPose && !arcoreState.arcoreAlignPending) {
+    if (_tmpRawQuat.angleTo(arcoreState.lastGoodQuat) <= 0.35) {
+      arcoreState.rawQuat.copy(_tmpRawQuat);
+    }
+    arcoreState.wasTracking = false;
+    return;
+  }
+
+  // Detect tracking recovery or sudden ARCore VIO relocalization jump and re-anchor seamlessly
+  // so all panels stay locked in the exact same place instead of shifting sideways.
+  const dtMs = nowMs - arcoreState.lastPoseMs;
+  if (isTracking && arcoreState.hasGoodPose && !arcoreState.arcoreAlignPending && !arcoreState.cameraOff) {
+    const prevYaw = quatYaw(arcoreState.lastGoodQuat);
+    const nextYaw = quatYaw(_tmpRawQuat);
+    const yawJump = Math.abs(Math.atan2(Math.sin(nextYaw - prevYaw), Math.cos(nextYaw - prevYaw)));
+    const posJump = _tmpRawPos.distanceTo(arcoreState.lastGoodPos);
+    const relocalized = !arcoreState.wasTracking || (dtMs < 180 && (yawJump > 0.35 || posJump > 0.40));
+    if (relocalized) {
+      const liveYaw = camera ? quatYaw(camera.quaternion) : arcoreState.savedYaw;
+      const dy = Math.atan2(Math.sin(liveYaw - nextYaw), Math.cos(liveYaw - nextYaw));
+      arcoreState.arcoreYawQuat.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, dy);
+      arcoreState.originPos.copy(_tmpRawPos);
+      if (camera) arcoreState.posOffset.copy(camera.position);
+      arcoreState.originSet = true;
+    }
+  }
+
+  arcoreState.rawPos.copy(_tmpRawPos);
+  arcoreState.rawQuat.copy(_tmpRawQuat);
   if (arcoreState.waitingFreshPose && !arcoreState.cameraOff) {
     arcoreState.waitingFreshPose = false;
   }
@@ -92,14 +135,21 @@ window.__arcorePose = (tx, ty, tz, qx, qy, qz, qw, tracking, fovY = 0) => {
     arcoreState.posOffset.copy(arcoreState.savedPos);
     arcoreState.originSet = true;
     arcoreState.arcoreAlignPending = false;
-    arcoreState.arcorePosAlignPending = !arcoreState.tracking;
-  } else if (arcoreState.arcorePosAlignPending && arcoreState.tracking && !arcoreState.cameraOff) {
+    arcoreState.arcorePosAlignPending = !isTracking;
+  } else if (arcoreState.arcorePosAlignPending && isTracking && !arcoreState.cameraOff) {
     arcoreState.originPos.copy(arcoreState.rawPos);
     arcoreState.posOffset.copy(arcoreState.savedPos);
     arcoreState.arcorePosAlignPending = false;
-  } else if (!arcoreState.originSet && arcoreState.tracking) {
+  } else if (!arcoreState.originSet && isTracking) {
     arcoreState.originPos.copy(arcoreState.rawPos);
     arcoreState.originSet = true;
+  }
+  if (isTracking) {
+    arcoreState.lastGoodPos.copy(arcoreState.rawPos);
+    arcoreState.lastGoodQuat.copy(arcoreState.rawQuat);
+    arcoreState.hasGoodPose = true;
+    arcoreState.wasTracking = true;
+    arcoreState.lastPoseMs = nowMs;
   }
   arcoreState.hasPose = true;
 };
@@ -583,13 +633,30 @@ let dragYaw = 0;   // mouse / keyboard look for testing on a computer
 let dragPitch = 0;
 
 const _gyroQ = new THREE.Quaternion();
+const _arTargetPos = new THREE.Vector3();
+const _arTargetQuat = new THREE.Quaternion();
+let _arPoseInit = false;
 let _gyroInit = false;
 function updateHead() {
   if (ARCORE_MODE && arcoreState.hasPose && !arcoreState.cameraOff && !arcoreState.waitingFreshPose) {
+    _arTargetQuat.copy(arcoreState.arcoreYawQuat).multiply(arcoreState.rawQuat);
     if (!settings.travelMode) {
-      camera.position.copy(arcoreState.rawPos).sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
+      _arTargetPos.copy(arcoreState.rawPos).sub(arcoreState.originPos).applyQuaternion(arcoreState.arcoreYawQuat).add(arcoreState.posOffset);
     }
-    camera.quaternion.copy(arcoreState.arcoreYawQuat).multiply(arcoreState.rawQuat);
+    if (!_arPoseInit) {
+      camera.quaternion.copy(_arTargetQuat);
+      if (!settings.travelMode) camera.position.copy(_arTargetPos);
+      _arPoseInit = true;
+    } else {
+      // Smooth out WebView vs ARCore VSync phase jitter while keeping head turns crisp and lag-free
+      const ang = camera.quaternion.angleTo(_arTargetQuat);
+      if (ang > 0.35) camera.quaternion.copy(_arTargetQuat);
+      else camera.quaternion.slerp(_arTargetQuat, ang < 0.004 ? 0.45 : 0.78);
+      if (!settings.travelMode) {
+        if (camera.position.distanceTo(_arTargetPos) > 0.35) camera.position.copy(_arTargetPos);
+        else camera.position.lerp(_arTargetPos, 0.65);
+      }
+    }
     return;
   }
   if (orient.has) {
@@ -885,7 +952,7 @@ const _camStartPr = ARCORE_MODE ? Math.max(1.75, +(_maxPr * 0.76).toFixed(2)) : 
 const _startPr = ARCORE_MODE ? _camStartPr : Math.min(_maxPr, 2.0);
 const _stepPr = ARCORE_MODE ? 0.10 : 0.15;
 const quality = {
-  targetFps: 60,
+  targetFps: ARCORE_MODE ? 50 : 60,
   max: _maxPr,
   min: ARCORE_MODE ? Math.max(1.50, +(_maxPr * 0.65).toFixed(2)) : Math.max(1.25, +(_maxPr * 0.6).toFixed(2)),
   pr: _startPr,
@@ -894,6 +961,8 @@ const quality = {
   last: null, // { fpsBefore, at }
   step(fps, now) {
     const capMax = (ARCORE_MODE && cameraEnabled) ? _camMaxPr : this.max;
+    const lowThresh = (ARCORE_MODE && cameraEnabled) ? 48 : 55;
+    const highThresh = (ARCORE_MODE && cameraEnabled) ? 50 : 58;
     let next = Math.min(this.pr, capMax);
     if (this.last) {
       if (now - this.last.at > 2000) {
@@ -901,11 +970,11 @@ const quality = {
         else this.noRaiseUntil = now + 10000;
         this.last = null;
       }
-    } else if (fps < 57 && now > this.lockUntil && this.pr > this.min) {
+    } else if (fps < lowThresh && now > this.lockUntil && this.pr > this.min) {
       this.last = { fpsBefore: fps, at: now };
       next = Math.max(this.min, +(this.pr - _stepPr).toFixed(2));
       this.good = 0;
-    } else if (fps >= 59) {
+    } else if (fps >= highThresh) {
       this.good++;
       if (this.good >= 3 && this.pr < capMax && now > (this.noRaiseUntil || 0)) { next = Math.min(capMax, +(this.pr + _stepPr).toFixed(2)); this.good = 0; }
     } else {
@@ -1642,12 +1711,21 @@ function pollGamepad() {
 }
 
 let frameNo = 0;      // counts frames (the transparent sort caches distances per frame)
+let _paceNextAt = 0;  // fractional 50 FPS accumulator when Camera ON (5 of every 6 VSyncs on 60 Hz)
 function loop(now, xrFrame = null) {
+  const isWebXR = !!(xrFrame && webxr && webxr.active);
+  // Constant 50 FPS frame pacing when Camera ON (Camera OFF stays untouched at 90 FPS)
+  if (ARCORE_MODE && cameraEnabled && !isWebXR) {
+    if (_paceNextAt === 0 || now - _paceNextAt > 120) _paceNextAt = now;
+    if (now + 2.0 < _paceNextAt) return;
+    _paceNextAt = Math.max(now - 20.0, _paceNextAt + 20.0);
+  } else {
+    _paceNextAt = 0;
+  }
   frameNo++;
   const dt = Math.min(0.25, Math.max(0.001, (now - lastTime) / 1000));
   lastTime = now;
   const t = now / 1000;
-  const isWebXR = !!(xrFrame && webxr && webxr.active);
 
   fpsFrames++;
   fpsT += dt;
@@ -1659,7 +1737,8 @@ function loop(now, xrFrame = null) {
     if (els.fpsMeter) {
       const xrRes = isWebXR && webxr.xrTarget ? `${Math.max(webxr.xrTarget.width, webxr.xrTarget.height)}×${Math.min(webxr.xrTarget.width, webxr.xrTarget.height)}` : '';
       els.fpsMeter.textContent = isWebXR ? `${fpsShown} FPS · ARCore ${xrRes}` : `${fpsShown} FPS · ${Math.round(quality.pr * 100) / 100}×`;
-      els.fpsMeter.style.color = fpsShown >= 56 ? '#3ee39a' : (fpsShown >= 28 && isWebXR ? '#5fd8ff' : (fpsShown >= 45 ? '#ffb45a' : '#ff5e6c'));
+      const greenFps = (ARCORE_MODE && cameraEnabled) ? 48 : 56;
+      els.fpsMeter.style.color = fpsShown >= greenFps ? '#3ee39a' : (fpsShown >= 28 && isWebXR ? '#5fd8ff' : (fpsShown >= 42 ? '#ffb45a' : '#ff5e6c'));
     }
   }
 
@@ -1803,6 +1882,13 @@ function loop(now, xrFrame = null) {
     const fullImm = immersion.value >= 0.999;
     if (fullImm !== _arcoreFullImmersion) {
       _arcoreFullImmersion = fullImm;
+      // Snapshot current world pose before ARCore session reconfigures so panels never shift sideways
+      if (camera && cameraEnabled) {
+        arcoreState.savedYaw = quatYaw(camera.quaternion);
+        arcoreState.savedPos.copy(camera.position);
+        arcoreState.arcoreAlignPending = true;
+        arcoreState.arcorePosAlignPending = true;
+      }
       if (window.VRXNative && typeof window.VRXNative.setFullImmersion === 'function') {
         try { window.VRXNative.setFullImmersion(fullImm); } catch (_) {}
       }

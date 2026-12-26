@@ -70,6 +70,7 @@ class StereoPassthroughRenderer(
     @Volatile private var uvReady = false
     @Volatile private var warmupFrames = 0
     @Volatile private var lastCameraTs = 0L
+    private var cachedFovY = 0f
 
     /** Call whenever ARCore session pauses/resumes or camera is toggled ON so stale frames never glitch. */
     fun resetForResume() {
@@ -78,6 +79,7 @@ class StereoPassthroughRenderer(
         uvReady = false
         warmupFrames = 0
         lastCameraTs = 0L
+        cachedFovY = 0f
     }
 
     private val quadCoords: FloatBuffer = floatBufferOf(
@@ -154,7 +156,6 @@ class StereoPassthroughRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val session = getSession() ?: return
         try {
             if (needRebind || configuredSession !== session) {
@@ -171,6 +172,7 @@ class StereoPassthroughRenderer(
                 lastRotation = rotation
                 viewportDirty = false
                 uvReady = false
+                cachedFovY = 0f
             }
 
             val frame: Frame = session.update()
@@ -180,8 +182,9 @@ class StereoPassthroughRenderer(
                 if (warmupFrames < 3) warmupFrames++
             }
 
-            // Skip drawing uninitialized/stale OES texture on the first 2 frames after camera resume
+            // Only clear & draw when a valid camera frame is ready (prevents black-frame flickers on transient drops)
             if (passthroughEnabled && ts != 0L && warmupFrames >= 2) {
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 if (!uvReady || frame.hasDisplayGeometryChanged()) {
                     quadCoords.position(0)
                     texUv.position(0)
@@ -249,16 +252,19 @@ class StereoPassthroughRenderer(
                 }
             }
 
-            // Push true 6-DOF ARCore pose at up to 120 Hz (matched to 90/120 Hz display VSync, zero GC allocations)
-            if (now - lastPoseMs >= 7L) {
+            // Push true 6-DOF ARCore pose at ~60 Hz (matched to 60 Hz camera mode; prevents UI-thread JS queue stalls)
+            if (now - lastPoseMs >= 15L) {
                 lastPoseMs = now
                 val cam = frame.camera
                 val pose = cam.pose
                 val t = pose.translation
                 val q = pose.rotationQuaternion
                 val tracking = cam.trackingState == TrackingState.TRACKING
-                cam.getProjectionMatrix(projMatrix, 0, 0.05f, 320f)
-                val fovY = Math.toDegrees(2.0 * atan(1.0 / projMatrix[5].coerceAtLeast(0.1f))).toFloat()
+                if (cachedFovY <= 0f) {
+                    cam.getProjectionMatrix(projMatrix, 0, 0.05f, 320f)
+                    cachedFovY = Math.toDegrees(2.0 * atan(1.0 / projMatrix[5].coerceAtLeast(0.1f))).toFloat()
+                }
+                val fovY = cachedFovY
                 poseSb.setLength(0)
                 poseSb.append("window.__arcorePose&&window.__arcorePose(")
                 appendFixed5(poseSb, t[0]); poseSb.append(',')
